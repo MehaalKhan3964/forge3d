@@ -1,6 +1,6 @@
 # Forge3D — Automated AI-to-Mobile 3D Asset & Rigging Pipeline
 
-[![CI Validation](https://github.com/MehaalKhan3964/forge3d-mobile-pipeline/actions/workflows/ci.yml/badge.svg)](https://github.com/MehaalKhan3964/forge3d-mobile-pipeline/actions/workflows/ci.yml)
+[![CI Validation](https://github.com/MehaalKhan3964/forge3d/actions/workflows/ci.yml/badge.svg)](https://github.com/MehaalKhan3964/forge3d/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![Blender 5.2 LTS](https://img.shields.io/badge/Blender-5.2%20LTS-orange.svg)](https://www.blender.org/)
 [![Unity 6 URP](https://img.shields.io/badge/Unity%206-Mobile%20URP-blue.svg)](https://unity.com/)
