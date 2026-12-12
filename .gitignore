@@ -1,0 +1,33 @@
+# Local toolchains, Python virtualenvs & Unity Editor sandbox
+.venv_rigger/
+tools/
+unity_test_project/
+
+# Generated pipeline artifacts & heavy binary 3D/media outputs
+out/
+samples/
+*.blend
+*.blend1
+*.blend2
+*.fbx
+*.glb
+*.gltf
+*.obj
+*.mtl
+*.mp4
+*.mkv
+*.npz
+
+# Logs, caches & OS clutter
+**/__pycache__/
+*.py[cod]
+*$py.class
+*.log
+*.tmp
+*.bak
+.env
+.DS_Store
+Thumbs.db
+
+# Keep curated documentation showcase images tracked
+!docs/media/*.png
