@@ -18,7 +18,7 @@ param(
     [string]$Name = "",
 
     [Parameter(Mandatory = $false)]
-    [ValidateSet("humanoid", "hero", "npc", "clothes", "creature", "prop")]
+    [ValidateSet("humanoid", "hero", "npc", "clothes", "creature", "animal", "prop", "vehicle", "weapon")]
     [string]$Type = "humanoid",
 
     [Parameter(Mandatory = $false)]
@@ -29,11 +29,11 @@ param(
     [double]$Height = 0.0,
 
     [Parameter(Mandatory = $false)]
-    [ValidateSet("", "hero", "npc", "clothes", "creature", "prop")]
+    [ValidateSet("", "hero", "npc", "clothes", "creature", "prop", "vehicle", "weapon")]
     [string]$Profile = "",
 
     [Parameter(Mandatory = $false)]
-    [ValidateSet("", "quadriflow", "autoremesher")]
+    [ValidateSet("", "quadriflow", "autoremesher", "decimate")]
     [string]$Remesher = "",
 
     [Parameter(Mandatory = $false)]
@@ -83,7 +83,17 @@ param(
     [switch]$Articulated,
 
     [Parameter(Mandatory = $false)]
-    [switch]$AddKurtaStitch
+    [switch]$WithFingers,
+
+    [Parameter(Mandatory = $false)]
+    [ValidateSet("auto", "top", "bottom", "shoes", "hands", "hair", "accessory")]
+    [string]$Slot = "auto",
+
+    [Parameter(Mandatory = $false)]
+    [switch]$HardFlat,
+
+    [Parameter(Mandatory = $false)]
+    [double]$ArmSpan = 0.0
 )
 
 Set-StrictMode -Version Latest
@@ -275,6 +285,9 @@ if ($TargetTris -gt 0) {
 if (-not [string]::IsNullOrWhiteSpace($Remesher)) {
     $s2Args += @("--remesher", $Remesher)
 }
+if ($HardFlat) {
+    $s2Args += "--hard-flat"
+}
 $rc = Invoke-BlenderStage -Label "Stage 2: Retopology & Mobile LODs" -BlendFile $Stage1Blend -ScriptPath (Join-Path $ScriptsDir "02_retopo_lods.py") -ScriptArgs $s2Args -LogFile (Join-Path $LogsDir "stage02.log")
 if ($rc -ne 0) { exit $rc }
 
@@ -293,9 +306,6 @@ function Run-Stage3 {
     }
     if (-not [string]::IsNullOrWhiteSpace($TrimDir)) {
         $args3 += @("--trim-dir", $TrimDir)
-    }
-    if ($AddKurtaStitch -or (-not [string]::IsNullOrWhiteSpace($ExprSheet))) {
-        $args3 += "--add-kurta-stitch"
     }
     $args3 += $ExtraArgs
     $log3 = Join-Path $LogsDir ("stage03" + $Suffix + ".log")
@@ -327,11 +337,23 @@ function Run-Stage4 {
         $lbl = "Stage 4d: Normalize AccuRIG FBX"
     } elseif ($Type -in @("humanoid", "hero", "npc")) {
         $script4 = Join-Path $ScriptsDir "04_rig_humanoid.py"
+        if ($WithFingers) {
+            $args4 += "--with-fingers"
+        }
+        if (-not [string]::IsNullOrWhiteSpace($ReferenceRig)) {
+            $args4 += @("--ref-rig", (Resolve-Path -LiteralPath $ReferenceRig).Path)
+        }
+        if ($ArmSpan -gt 0.0) {
+            $args4 += @("--arm-span", $ArmSpan.ToString([System.Globalization.CultureInfo]::InvariantCulture))
+        }
         $lbl = "Stage 4a: Humanoid Mecanim Auto-Rig"
     } elseif ($Type -eq "clothes") {
         $script4 = Join-Path $ScriptsDir "04e_rig_clothes.py"
         if (-not [string]::IsNullOrWhiteSpace($ReferenceRig)) {
             $args4 += @("--ref-rig", (Resolve-Path -LiteralPath $ReferenceRig).Path)
+        }
+        if (-not [string]::IsNullOrWhiteSpace($Slot)) {
+            $args4 += @("--slot", $Slot)
         }
         $lbl = "Stage 4e: Modular Clothes Weight Transfer & Rig"
     } elseif ($Type -eq "creature") {
@@ -364,6 +386,9 @@ function Run-Stage5 {
     }
     if ($PreserveTrimUVs) {
         $args5 += "--preserve-trim-uvs"
+    }
+    if ($Type -eq "clothes" -and (-not [string]::IsNullOrWhiteSpace($Slot))) {
+        $args5 += @("--slot", $Slot)
     }
     $log5 = Join-Path $LogsDir ("stage05" + $Suffix + ".log")
     return Invoke-BlenderStage -Label ("Stage 5: Strict Judge 18-Gate QA" + $Suffix) -BlendFile $Stage4Blend -ScriptPath (Join-Path $ScriptsDir "05_strict_judge_qa.py") -ScriptArgs $args5 -LogFile $log5 -AllowRejectExitCode
@@ -426,17 +451,20 @@ if ($qaRc -ne 0 -and (-not $ForceExport)) {
 
 # --- STAGE 6: Unity 6 Mobile URP Export ---
 $s6Args = @($UnityReadyDir, $Name, "--type", $Type, "--style", $Style, "--tex-dir", $TexDir, "--qa-report", $QaReportPath)
+if ($Type -eq "clothes" -and (-not [string]::IsNullOrWhiteSpace($Slot))) {
+    $s6Args += @("--slot", $Slot)
+}
 if ($ForceExport) {
     $s6Args += "--force"
 }
 $rc = Invoke-BlenderStage -Label "Stage 6: Export Unity 6 Mobile Bundle" -BlendFile $Stage4Blend -ScriptPath (Join-Path $ScriptsDir "06_export_unity.py") -ScriptArgs $s6Args -LogFile (Join-Path $LogsDir "stage06.log")
 if ($rc -ne 0) { exit $rc }
 
-# --- OPTIONAL SHOWCASE RENDER ---
+# --- OPTIONAL SHOWCASE PREVIEW ---
 if ($Showcase) {
-    $showRef = if (-not [string]::IsNullOrWhiteSpace($ExprSheet)) { (Resolve-Path -LiteralPath $ExprSheet).Path } else { $InputModelAbs }
-    $showArgs = @($showRef, $Stage1Blend, $AssetDir, "--skip-video")
-    $rc = Invoke-BlenderStage -Label "Showcase: Expression & Pose Gallery + Before/After" -BlendFile $Stage4Blend -ScriptPath (Join-Path $ScriptsDir "showcase_chotu.py") -ScriptArgs $showArgs -LogFile (Join-Path $LogsDir "showcase.log")
+    $prevPng = Join-Path $AssetDir "preview_phase1.png"
+    $prevArgs = @("--source-blend", $Stage1Blend, "--output-blend", $Stage4Blend, "--tex-dir", $TexDir, "--out-png", $prevPng)
+    $rc = Invoke-BlenderStage -Label "Preview: Source vs Low-Poly + Maps" -BlendFile "" -ScriptPath (Join-Path $ScriptsDir "render_preview.py") -ScriptArgs $prevArgs -LogFile (Join-Path $LogsDir "showcase.log")
     if ($rc -ne 0) { exit $rc }
 }
 

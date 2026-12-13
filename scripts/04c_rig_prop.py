@@ -83,7 +83,7 @@ def select_only(obj):
 
 def get_lod_meshes() -> List[bpy.types.Object]:
     lods = []
-    for name in ("Mesh_LOD0", "Mesh_LOD1", "Mesh_LOD2"):
+    for name in ("Mesh_LOD0", "Mesh_LOD1", "Mesh_LOD2", "Mesh_LOD3"):
         obj = bpy.data.objects.get(name)
         if obj and obj.type == "MESH":
             lods.append(obj)

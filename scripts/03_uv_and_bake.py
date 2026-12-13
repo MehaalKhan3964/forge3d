@@ -49,13 +49,13 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         "--type",
         dest="asset_type",
         default="humanoid",
-        choices=["humanoid", "hero", "npc", "clothes", "creature", "prop"],
+        choices=["humanoid", "hero", "npc", "clothes", "creature", "animal", "prop", "vehicle", "weapon"],
         help="Asset category",
     )
     ap.add_argument(
         "--role",
         default="",
-        choices=["", "hero", "npc", "clothes", "creature", "prop"],
+        choices=["", "hero", "npc", "clothes", "creature", "animal", "prop", "vehicle", "weapon"],
         help="Optional budget profile override",
     )
     ap.add_argument(
@@ -65,9 +65,31 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         help="Visual style",
     )
     ap.add_argument(
+        "--tex-size",
+        type=int,
+        default=0,
+        help="Override baked texture resolution (e.g. 512, 1024, 2048; 0 = use profile default)",
+    )
+    ap.add_argument(
+        "--no-delight",
+        action="store_true",
+        help="Disable generic intrinsic/directional albedo delighting",
+    )
+    ap.add_argument(
+        "--stylize-bake",
+        action="store_true",
+        help="Enable optional bilateral smoothing & stylized crevice/ridge look-dev bake",
+    )
+    ap.add_argument(
         "--no-stylize-bake",
         action="store_true",
-        help="Disable stylized look-dev AO/curvature/gradient bake on albedo",
+        help="Explicitly disable stylized look-dev bake",
+    )
+    ap.add_argument(
+        "--sharp-angle",
+        type=float,
+        default=38.0,
+        help="Normal-angle threshold in degrees for hard edges / weighted normals",
     )
     ap.add_argument("--budgets", type=str, required=True, help="Path to config/budgets.json")
     ap.add_argument(
@@ -93,11 +115,6 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         default="",
         help="Optional directory containing trim_albedo.png, trim_normal.png, trim_orm.png, trim_emission.png",
     )
-    ap.add_argument(
-        "--add-kurta-stitch",
-        action="store_true",
-        help="Add crisp white dashed Nehru collar & front placket stitching onto albedo.png",
-    )
     ap.add_argument("--report", type=str, required=True, help="Output JSON report path")
     return ap.parse_args(argv)
 
@@ -109,7 +126,11 @@ def is_humanoid_type(asset_type: str) -> bool:
 def load_config(budgets_path: str, asset_type: str, role: str) -> tuple[str, dict, dict, dict]:
     with open(budgets_path, "r", encoding="utf-8") as f:
         cfg = json.load(f)
-    profile_name = role if role else cfg.get("type_to_profile", {}).get(asset_type, "hero")
+    type_map = cfg.get("type_to_profile", {})
+    key = role if role else type_map.get(asset_type, asset_type)
+    if key in type_map:
+        key = type_map[key]
+    profile_name = key if key in cfg.get("profiles", {}) else "hero"
     return profile_name, cfg["profiles"][profile_name], cfg.get("qa", {}), cfg.get("pipeline", {})
 
 
@@ -607,11 +628,14 @@ def unwrap_lod0(
         ]
     else:
         plan = [
-            ("anatomical", [1.0], [preferred_margin, 0.008, 0.003, 0.001]),
-            ("smart66", [1.0], [0.006, 0.002, 0.001]),
-            ("smart55", [1.0], [0.002, 0.001]),
-            ("smart45", [1.0], [0.002, 0.001]),
-            ("smart78", [1.0], [0.002, 0.001]),
+            ("anatomical", [1.0], [preferred_margin, 0.008, 0.003, 0.001, 0.0005]),
+            ("smart66", [1.0], [0.006, 0.002, 0.001, 0.0005]),
+            ("smart55", [1.0], [0.002, 0.001, 0.0005]),
+            ("smart45", [1.0], [0.002, 0.001, 0.0005]),
+            ("smart38", [1.0], [0.002, 0.0005]),
+            ("smart78", [1.0], [0.002, 0.001, 0.0005]),
+            ("sharp45", [1.0], [0.002, 0.0005]),
+            ("sharp35", [1.0], [0.002, 0.0005]),
         ]
 
     done = False
@@ -930,8 +954,33 @@ def make_channel_emit_materials(
                             new_n.blend_type = node.blend_type
                             new_n.clamp_factor = node.clamp_factor
                             new_n.clamp_result = node.clamp_result
+                        elif node.type == "GROUP":
+                            new_n.node_tree = node.node_tree
+                        elif node.type == "UVMAP":
+                            new_n.uv_map = node.uv_map
+                        elif node.type == "MAPPING":
+                            new_n.vector_type = node.vector_type
+                        elif node.type == "VALUE":
+                            if new_n.outputs and node.outputs:
+                                try:
+                                    new_n.outputs[0].default_value = node.outputs[0].default_value
+                                except Exception:
+                                    pass
+                        elif node.type == "MAP_RANGE":
+                            new_n.data_type = node.data_type
+                            new_n.clamp = node.clamp
+                            new_n.interpolation_type = node.interpolation_type
                         elif node.type == "VALTORGB":
-                            pass
+                            cr_src = node.color_ramp
+                            cr_dst = new_n.color_ramp
+                            cr_dst.color_mode = cr_src.color_mode
+                            cr_dst.interpolation = cr_src.interpolation
+                            while len(cr_dst.elements) > 2:
+                                cr_dst.elements.remove(cr_dst.elements[-1])
+                            for idx_e, el_s in enumerate(cr_src.elements):
+                                el_d = cr_dst.elements[idx_e] if idx_e < len(cr_dst.elements) else cr_dst.elements.new(el_s.position)
+                                el_d.position = el_s.position
+                                el_d.color = el_s.color
                         for si, sinp in enumerate(node.inputs):
                             if si >= len(new_n.inputs):
                                 continue
@@ -1190,42 +1239,48 @@ def _srgb_to_lin(srgb: np.ndarray) -> np.ndarray:
 
 
 def compute_vertex_curvature(obj: bpy.types.Object) -> np.ndarray:
-    """Compute normalized per-vertex convexity in [0..1] (0.5=flat, >0.5=convex, <0.5=concave)."""
+    """Fast vectorized per-vertex convexity in [0..1] (0.5=flat, >0.5=convex ridge, <0.5=concave crevice)."""
     me = obj.data
     n = len(me.vertices)
+    m = len(me.edges)
     if n == 0:
         return np.zeros(0, dtype=np.float32)
-    bm = bmesh.new()
-    bm.from_mesh(me)
-    bm.verts.ensure_lookup_table()
-    bm.normal_update()
+    me.update()
 
-    raw_k = np.zeros(n, dtype=np.float64)
-    for i, v in enumerate(bm.verts):
-        vn = v.normal
-        if vn.length < 1e-6 or not v.link_edges:
-            continue
-        acc = 0.0
-        cnt = 0
-        for e in v.link_edges:
-            nb = e.other_vert(v)
-            d = nb.co - v.co
-            l2 = d.length_squared
-            if l2 > 1e-10:
-                acc += -vn.dot(d) / (l2 + 1e-5)
-                cnt += 1
-        if cnt > 0:
-            raw_k[i] = acc / cnt
+    co = np.empty(n * 3, dtype=np.float64)
+    vn = np.empty(n * 3, dtype=np.float64)
+    me.vertices.foreach_get("co", co)
+    me.vertices.foreach_get("normal", vn)
+    co = co.reshape(n, 3)
+    vn = vn.reshape(n, 3)
 
-    # 1 neighbor smoothing pass so facet edges blend evenly
-    smooth_k = raw_k.copy()
-    for i, v in enumerate(bm.verts):
-        if not v.link_edges:
-            continue
-        nbs = [raw_k[e.other_vert(v).index] for e in v.link_edges]
-        if nbs:
-            smooth_k[i] = 0.5 * raw_k[i] + 0.5 * (sum(nbs) / len(nbs))
-    bm.free()
+    if m == 0:
+        return np.full(n, 0.5, dtype=np.float32)
+
+    edges = np.empty(m * 2, dtype=np.int32)
+    me.edges.foreach_get("vertices", edges)
+    edges = edges.reshape(m, 2)
+    u = edges[:, 0]
+    v = edges[:, 1]
+
+    d = co[v] - co[u]
+    l2 = np.sum(d * d, axis=1) + 1e-10
+    k_uv = -np.sum(vn[u] * d, axis=1) / l2
+    k_vu = np.sum(vn[v] * d, axis=1) / l2
+
+    raw_sum = np.zeros(n, dtype=np.float64)
+    deg = np.zeros(n, dtype=np.float64)
+    np.add.at(raw_sum, u, k_uv)
+    np.add.at(raw_sum, v, k_vu)
+    np.add.at(deg, u, 1.0)
+    np.add.at(deg, v, 1.0)
+    raw_k = raw_sum / np.maximum(deg, 1.0)
+
+    # One neighbor smoothing pass
+    nb_sum = np.zeros(n, dtype=np.float64)
+    np.add.at(nb_sum, u, raw_k[v])
+    np.add.at(nb_sum, v, raw_k[u])
+    smooth_k = np.where(deg > 0, 0.5 * raw_k + 0.5 * (nb_sum / np.maximum(deg, 1.0)), raw_k)
 
     scale = max(float(np.percentile(np.abs(smooth_k), 92)), 1e-3)
     norm_k = 0.5 + 0.5 * np.tanh((smooth_k / scale) * 1.4)
@@ -1236,16 +1291,18 @@ def rasterize_lod_world_and_curv(
     obj: bpy.types.Object,
     curv_per_vert: np.ndarray,
     tex_size: int,
-) -> tuple[np.ndarray, np.ndarray]:
-    """Rasterize per-texel world Z and curvature [0..1] across LOD0 UV islands + Voronoi gutter dilation."""
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Rasterize per-texel world Z, curvature [0..1], and world normal across LOD0 UV islands."""
     me = obj.data
     me.calc_loop_triangles()
     uv_layer = me.uv_layers.active
     wz_map = np.zeros((tex_size, tex_size), dtype=np.float32)
     curv_map = np.full((tex_size, tex_size), 0.5, dtype=np.float32)
+    nrm_map = np.zeros((tex_size, tex_size, 3), dtype=np.float32)
+    nrm_map[..., 2] = 1.0
     hit = np.zeros((tex_size, tex_size), dtype=bool)
     if uv_layer is None or len(me.loop_triangles) == 0:
-        return wz_map, curv_map
+        return wz_map, curv_map, nrm_map
 
     uv_data = uv_layer.data
     verts = me.vertices
@@ -1278,18 +1335,25 @@ def rasterize_lod_world_and_curv(
             continue
         z0, z1, z2 = verts[v0].co.z, verts[v1].co.z, verts[v2].co.z
         c0, c1, c2 = curv_per_vert[v0], curv_per_vert[v1], curv_per_vert[v2]
+        n0, n1, n2 = verts[v0].normal, verts[v1].normal, verts[v2].normal
         sub_hit = hit[y0 : y1 + 1, x0 : x1 + 1]
         sub_hit |= inside
         wz_sub = wz_map[y0 : y1 + 1, x0 : x1 + 1]
         cv_sub = curv_map[y0 : y1 + 1, x0 : x1 + 1]
+        nrm_sub = nrm_map[y0 : y1 + 1, x0 : x1 + 1]
         wz_sub[inside] = (w0[inside] * z0 + w1[inside] * z1 + w2[inside] * z2).astype(np.float32)
         cv_sub[inside] = (w0[inside] * c0 + w1[inside] * c1 + w2[inside] * c2).astype(np.float32)
+        for ax in range(3):
+            nrm_sub[inside, ax] = (w0[inside] * n0[ax] + w1[inside] * n1[ax] + w2[inside] * n2[ax]).astype(np.float32)
 
+    n_len = np.linalg.norm(nrm_map, axis=2, keepdims=True)
+    nrm_map = nrm_map / np.maximum(n_len, 1e-6)
     if hit.any() and (~hit).any():
         _, idx = distance_transform_edt(~hit, return_indices=True)
         wz_map = wz_map[idx[0], idx[1]]
         curv_map = curv_map[idx[0], idx[1]]
-    return wz_map, curv_map
+        nrm_map = nrm_map[idx[0], idx[1]]
+    return wz_map, curv_map, nrm_map
 
 
 def bake_vertex_color_attribute(
@@ -1360,112 +1424,194 @@ def bake_vertex_color_attribute(
     }
 
 
-def delight_hair_specular_streaks(
+def bake_source_curvature(
+    source_obj: bpy.types.Object,
+    lod0: bpy.types.Object,
+    cage_obj: bpy.types.Object,
+    tex_size: int,
+    max_ray: float,
+) -> np.ndarray | None:
+    """Bake per-vertex convexity of Source_High onto Mesh_LOD0 via Cycles EMIT."""
+    me = source_obj.data
+    n_verts = len(me.vertices)
+    if n_verts < 16 or len(me.polygons) == 0:
+        return None
+
+    curv_v = compute_vertex_curvature(source_obj)
+    attr_name = "_Forge3D_HighCurv"
+    if attr_name in me.color_attributes:
+        me.color_attributes.remove(me.color_attributes[attr_name])
+    ca = me.color_attributes.new(name=attr_name, type="FLOAT_COLOR", domain="POINT")
+    rgba = np.ones((n_verts, 4), dtype=np.float32)
+    rgba[:, 0] = curv_v
+    rgba[:, 1] = curv_v
+    rgba[:, 2] = curv_v
+    ca.data.foreach_set("color", rgba.ravel())
+    me.update()
+
+    n_mats = max(len(me.materials), 1)
+    orig_mats = list(me.materials)
+    orig_indices = np.zeros(len(me.polygons), dtype=np.int32)
+    if len(me.polygons) > 0:
+        me.polygons.foreach_get("material_index", orig_indices)
+
+    emit_mat = bpy.data.materials.new("_TMP_EMIT_Curvature")
+    emit_mat.use_nodes = True
+    nt = emit_mat.node_tree
+    nt.nodes.clear()
+    out_n = nt.nodes.new("ShaderNodeOutputMaterial")
+    emit_n = nt.nodes.new("ShaderNodeEmission")
+    attr_n = nt.nodes.new("ShaderNodeAttribute")
+    attr_n.attribute_name = attr_name
+    nt.links.new(attr_n.outputs["Color"], emit_n.inputs["Color"])
+    nt.links.new(emit_n.outputs["Emission"], out_n.inputs["Surface"])
+
+    added_default = False
+    if not orig_mats:
+        me.materials.append(emit_mat)
+        added_default = True
+    else:
+        for i in range(n_mats):
+            me.materials[i] = emit_mat
+        if len(me.polygons) > 0:
+            me.polygons.foreach_set("material_index", orig_indices)
+            me.update()
+
+    try:
+        curv_raw = run_bake(
+            source_obj, lod0, cage_obj, "EMIT", tex_size, samples=2, max_ray_distance=max_ray, colorspace="Non-Color"
+        )
+    finally:
+        if added_default:
+            me.materials.clear()
+        else:
+            for i, m in enumerate(orig_mats):
+                me.materials[i] = m
+            if len(me.polygons) > 0:
+                me.polygons.foreach_set("material_index", orig_indices)
+                me.update()
+        if attr_name in me.color_attributes:
+            me.color_attributes.remove(me.color_attributes[attr_name])
+        if emit_mat.name in bpy.data.materials:
+            bpy.data.materials.remove(emit_mat)
+
+    return curv_raw
+
+
+def delight_albedo_generic(
     albedo_lin: np.ndarray,
     uv_mask: np.ndarray,
-    wz_map: np.ndarray,
-    z_min: float,
-    height: float,
-    asset_type: str,
-) -> tuple[np.ndarray, int]:
-    """Remove isolated white/pale AI specular streaks inside dark hair/charcoal regions without touching shoes/eyes/glow."""
-    srgb = _lin_to_srgb(albedo_lin[..., :3])
-    r, g, b = srgb[..., 0], srgb[..., 1], srgb[..., 2]
-    luma = 0.2126 * r + 0.7152 * g + 0.0722 * b
-    chroma = np.maximum(np.maximum(r, g), b) - np.minimum(np.minimum(r, g), b)
+    ao_gray: np.ndarray,
+    nrm_map: np.ndarray,
+    tex_size: int,
+    strength: float = 0.65,
+) -> tuple[np.ndarray, dict]:
+    """Generic frequency-separated albedo delighting that preserves 100% of high-frequency texture details.
 
-    dark_hair = uv_mask & (luma < 0.24) & (chroma < 0.09)
-    if dark_hair.sum() < 100:
-        return albedo_lin, 0
+    1. Separates log-luminance into smooth illumination L_low and sharp detail H_detail = log_Y - L_low.
+    2. Fits a global 4-term Lambertian directional model L_low ~ c0 + c1*nx + c2*ny + c3*nz via least squares.
+    3. Subtracts a bounded fraction of directional lighting + lifts baked AO crevices in L_low ONLY.
+    4. Reconstructs Y_delit = exp(L_delit + H_detail) while preserving original chromaticity.
+    """
+    if not uv_mask.any() or strength <= 0.0:
+        return albedo_lin, {"applied": False}
 
-    uv_f = uniform_filter(uv_mask.astype(np.float32), size=37)
-    dark_f = uniform_filter(dark_hair.astype(np.float32), size=37)
-    dark_ratio = dark_f / np.maximum(uv_f, 1e-4)
+    lin_rgb = np.clip(albedo_lin[..., :3], 1e-4, 4.0).astype(np.float32)
+    y_lum = 0.2126 * lin_rgb[..., 0] + 0.7152 * lin_rgb[..., 1] + 0.0722 * lin_rgb[..., 2]
+    y_safe = np.maximum(y_lum, 1e-3)
+    chroma = lin_rgb / y_safe[..., None]
 
-    # Strictly preserve cyan satchel/rune glow (low red, bright cyan), warm skin, and shoe soles/laces
-    is_cyan_glow = (b - r > 0.16) & (g > 0.35) & (r < 0.38)
-    is_warm_skin = (r - b > 0.12) & (r > 0.40) & (g > 0.22)
-    is_shoe_zone = (wz_map < z_min + 0.12 * height) if is_humanoid_type(asset_type) else False
+    log_y = np.log(y_safe)
+    mask_f = uv_mask.astype(np.float32)
+    sigma = max(12.0, float(tex_size) / 48.0)
 
-    streak_core = (
-        uv_mask
-        & (dark_ratio >= 0.46)
-        & (luma > 0.28)
-        & (~is_cyan_glow)
-        & (~is_warm_skin)
-        & (~is_shoe_zone)
+    # Normalized Gaussian convolution inside uv_mask so UV gutters never bleed into albedo
+    num = gaussian_filter(log_y * mask_f, sigma=sigma)
+    den = gaussian_filter(mask_f, sigma=sigma)
+    l_low = np.where(uv_mask & (den > 1e-4), num / np.maximum(den, 1e-4), log_y)
+    h_detail = log_y - l_low
+
+    ys, xs = np.nonzero(uv_mask)
+    if len(ys) < 64:
+        return albedo_lin, {"applied": False, "reason": "too_few_texels"}
+
+    stride = max(1, len(ys) // 20000)
+    sy, sx = ys[::stride], xs[::stride]
+    n_s = nrm_map[sy, sx]
+    l_s = l_low[sy, sx]
+    design = np.column_stack([np.ones(len(sy), dtype=np.float64), n_s[:, 0], n_s[:, 1], n_s[:, 2]])
+    coeffs, _, _, _ = np.linalg.lstsq(design, l_s.astype(np.float64), rcond=None)
+
+    dir_est = coeffs[1] * nrm_map[..., 0] + coeffs[2] * nrm_map[..., 1] + coeffs[3] * nrm_map[..., 2]
+    dir_corr = np.clip(float(strength) * dir_est, -0.35, 0.35).astype(np.float32)
+
+    ao_safe = np.clip(ao_gray, 0.30, 1.0).astype(np.float32)
+    ao_lift = np.clip(-0.35 * np.log(ao_safe), 0.0, 0.35)
+
+    l_delit = np.where(uv_mask, l_low - dir_corr + ao_lift, l_low)
+    y_delit = np.exp(l_delit + h_detail)
+
+    # Blend safely and clamp within physically plausible PBR albedo range
+    delit_lin = np.clip(chroma * y_delit[..., None], 0.015, 0.96).astype(np.float32)
+    out = albedo_lin.copy()
+    out[..., :3] = np.where(uv_mask[..., None], delit_lin, lin_rgb)
+
+    mean_shift_srgb_u8 = float(
+        np.mean(np.abs(_lin_to_srgb(out[uv_mask, :3]) - _lin_to_srgb(lin_rgb[uv_mask]))) * 255.0
     )
-    cnt = int(streak_core.sum())
-    if cnt == 0:
-        return albedo_lin, 0
-
-    # Dilate slightly into anti-aliased bright fringe around the streak
-    streak_dil = binary_dilation(streak_core, iterations=2) & uv_mask & (luma > 0.22) & (~is_warm_skin) & (~is_cyan_glow) & (~is_shoe_zone)
-    _, idx = distance_transform_edt(~dark_hair, return_indices=True)
-    inpaint_srgb = srgb[idx[0], idx[1]]
-    alpha = np.clip(gaussian_filter(streak_dil.astype(np.float32), sigma=1.1), 0.0, 1.0)
-    alpha = np.where(streak_core, 1.0, alpha) * uv_mask
-
-    clean_srgb = srgb * (1.0 - alpha[..., None]) + inpaint_srgb * alpha[..., None]
-    out = albedo_lin.copy()
-    out[..., :3] = np.maximum(_srgb_to_lin(clean_srgb), 0.002)
-    return out, cnt
+    return out, {
+        "applied": True,
+        "dir_coeffs": [round(float(c), 4) for c in coeffs[1:]],
+        "mean_dir_corr": round(float(np.mean(np.abs(dir_corr[uv_mask]))), 4),
+        "mean_ao_lift": round(float(np.mean(ao_lift[uv_mask])), 4),
+        "mean_srgb_shift_u8": round(mean_shift_srgb_u8, 2),
+    }
 
 
-def clean_hair_bake_bleed(
+def clean_stylized_albedo_bilateral(
     albedo_lin: np.ndarray,
     uv_mask: np.ndarray,
-    wz_map: np.ndarray,
-    z_min: float,
-    height: float,
-    asset_type: str,
-) -> tuple[np.ndarray, int]:
-    """Remove stray warm/tan skin bake-bleed specks isolated inside the dark hair UV island."""
-    if not is_humanoid_type(asset_type):
-        return albedo_lin, 0
-    srgb = _lin_to_srgb(albedo_lin[..., :3])
-    r, g, b = srgb[..., 0], srgb[..., 1], srgb[..., 2]
-    luma = 0.2126 * r + 0.7152 * g + 0.0722 * b
-    chroma = np.maximum(np.maximum(r, g), b) - np.minimum(np.minimum(r, g), b)
+    passes: int = 2,
+    radius: int = 2,
+    sigma_s: float = 1.5,
+    sigma_r: float = 0.075,
+) -> tuple[np.ndarray, dict]:
+    """Edge-preserving bilateral cleanup on baked AI albedo maps to smooth blotchy noise
+    while keeping crisp material borders, facial features, laces, and glowing accents sharp.
+    """
+    if not uv_mask.any() or passes <= 0:
+        return albedo_lin, {"applied": False}
 
-    head_zone = uv_mask & (wz_map >= z_min + 0.72 * height)
-    dark_hair = head_zone & (luma < 0.25) & (chroma < 0.11)
-    if dark_hair.sum() < 100:
-        return albedo_lin, 0
+    srgb = _lin_to_srgb(albedo_lin[..., :3]).astype(np.float32)
+    h, w, _ = srgb.shape
+    mask_f = uv_mask.astype(np.float32)
+    inv_2s2 = 1.0 / max(2.0 * sigma_s * sigma_s, 1e-6)
+    inv_2r2 = 1.0 / max(2.0 * sigma_r * sigma_r, 1e-6)
 
-    warm_specks = head_zone & (r > 0.30) & ((r - b) > 0.08) & (luma > 0.20)
-    if not warm_specks.any():
-        return albedo_lin, 0
+    cur = srgb.copy()
+    for _ in range(passes):
+        pad_c = np.pad(cur, ((radius, radius), (radius, radius), (0, 0)), mode="edge")
+        pad_m = np.pad(mask_f, ((radius, radius), (radius, radius)), mode="constant", constant_values=0.0)
+        acc_rgb = np.zeros_like(cur)
+        acc_w = np.zeros((h, w), dtype=np.float32)
+        for dy in range(-radius, radius + 1):
+            y0 = radius + dy
+            for dx in range(-radius, radius + 1):
+                x0 = radius + dx
+                sp_w = math.exp(-(dx * dx + dy * dy) * inv_2s2)
+                nb = pad_c[y0 : y0 + h, x0 : x0 + w]
+                nb_m = pad_m[y0 : y0 + h, x0 : x0 + w]
+                d2 = np.sum((nb - cur) ** 2, axis=2)
+                wt = sp_w * np.exp(-d2 * inv_2r2) * nb_m
+                acc_rgb += nb * wt[..., None]
+                acc_w += wt
+        valid_w = uv_mask & (acc_w > 1e-6)
+        cur[valid_w] = acc_rgb[valid_w] / acc_w[valid_w, None]
 
-    lbl, n_comp = label(warm_specks)
-    bleed_mask = np.zeros_like(uv_mask)
-    counts = np.bincount(lbl.ravel())
-    for cid in range(1, n_comp + 1):
-        if counts[cid] > 1400 or counts[cid] == 0:
-            continue
-        comp = lbl == cid
-        ring = binary_dilation(comp, iterations=7) & (~comp) & uv_mask
-        ring_n = int(ring.sum())
-        if ring_n < 12:
-            continue
-        dark_frac = float((ring & dark_hair).sum()) / float(ring_n)
-        if dark_frac > 0.75:
-            bleed_mask |= comp
-
-    cnt = int(bleed_mask.sum())
-    if cnt == 0:
-        return albedo_lin, 0
-
-    bleed_dil = binary_dilation(bleed_mask, iterations=2) & uv_mask & (~dark_hair) & ((r - b) > 0.04)
-    _, idx = distance_transform_edt(~dark_hair, return_indices=True)
-    inpaint_srgb = srgb[idx[0], idx[1]]
-    alpha = np.clip(gaussian_filter(bleed_dil.astype(np.float32), sigma=1.0), 0.0, 1.0)
-    alpha = np.where(bleed_mask, 1.0, alpha) * uv_mask
-
-    clean_srgb = srgb * (1.0 - alpha[..., None]) + inpaint_srgb * alpha[..., None]
+    delta_u8 = float(np.mean(np.abs(cur[uv_mask] - srgb[uv_mask])) * 255.0)
     out = albedo_lin.copy()
-    out[..., :3] = np.maximum(_srgb_to_lin(clean_srgb), 0.002)
-    return out, cnt
+    out[..., :3] = np.maximum(_srgb_to_lin(np.clip(cur, 0.0, 1.0)), 0.002)
+    return out, {"applied": True, "mean_srgb_delta_u8": round(delta_u8, 2)}
 
 
 def apply_stylized_lookdev_bake(
@@ -1507,128 +1653,47 @@ def apply_stylized_lookdev_bake(
     return out, {"applied": True, "median_srgb_shift_u8": round(delta_u8, 2)}
 
 
-def add_kurta_embroidery_stitch(
-    albedo_lin: np.ndarray,
-    lod0: bpy.types.Object,
-    neck_z: float,
-    tex_size: int,
-    z_min: float,
-    height: float,
-) -> tuple[np.ndarray, dict]:
-    """Paint crisp procedural white dashed Nehru collar & front placket stitching onto kurta albedo."""
-    me = lod0.data
-    uv_layer = me.uv_layers.active
-    if uv_layer is None:
-        return albedo_lin, {"applied": False, "reason": "no_uv"}
-    uv_data = uv_layer.data
-
-    front_mask = np.zeros((tex_size, tex_size), dtype=bool)
-    wx_map = np.zeros((tex_size, tex_size), dtype=np.float32)
-    wz_map = np.zeros((tex_size, tex_size), dtype=np.float32)
-
-    z_lo = z_min + 0.48 * height
-    z_hi = min(z_min + 0.82 * height, neck_z + 0.045 * height)
-
-    for poly in me.polygons:
-        c = poly.center
-        if not (z_lo <= c.z <= z_hi and abs(c.x) <= 0.16 * height and poly.normal.y < -0.25):
-            continue
-        ls = poly.loop_indices
-        for k in range(1, len(ls) - 1):
-            i0, i1, i2 = ls[0], ls[k], ls[k + 1]
-            v0 = me.vertices[me.loops[i0].vertex_index].co
-            v1 = me.vertices[me.loops[i1].vertex_index].co
-            v2 = me.vertices[me.loops[i2].vertex_index].co
-            u0, u1, u2 = uv_data[i0].uv, uv_data[i1].uv, uv_data[i2].uv
-            p0x, p0y = u0.x * tex_size, u0.y * tex_size
-            p1x, p1y = u1.x * tex_size, u1.y * tex_size
-            p2x, p2y = u2.x * tex_size, u2.y * tex_size
-            x0 = max(0, int(math.floor(min(p0x, p1x, p2x))) - 1)
-            x1 = min(tex_size - 1, int(math.ceil(max(p0x, p1x, p2x))) + 1)
-            y0 = max(0, int(math.floor(min(p0y, p1y, p2y))) - 1)
-            y1 = min(tex_size - 1, int(math.ceil(max(p0y, p1y, p2y))) + 1)
-            if x1 < x0 or y1 < y0:
-                continue
-            denom = (p1y - p2y) * (p0x - p2x) + (p2x - p1x) * (p0y - p2y)
-            if abs(denom) < 1e-8:
-                continue
-            xs = np.arange(x0, x1 + 1, dtype=np.float32) + 0.5
-            ys = np.arange(y0, y1 + 1, dtype=np.float32) + 0.5
-            gx, gy = np.meshgrid(xs, ys)
-            w0 = ((p1y - p2y) * (gx - p2x) + (p2x - p1x) * (gy - p2y)) / denom
-            w1 = ((p2y - p0y) * (gx - p2x) + (p0x - p2x) * (gy - p2y)) / denom
-            w2 = 1.0 - w0 - w1
-            inside = (w0 >= -1e-3) & (w1 >= -1e-3) & (w2 >= -1e-3)
-            if not inside.any():
-                continue
-            front_mask[y0 : y1 + 1, x0 : x1 + 1] |= inside
-            wx_sub = wx_map[y0 : y1 + 1, x0 : x1 + 1]
-            wz_sub = wz_map[y0 : y1 + 1, x0 : x1 + 1]
-            wx_sub[inside] = (w0[inside] * v0.x + w1[inside] * v1.x + w2[inside] * v2.x).astype(np.float32)
-            wz_sub[inside] = (w0[inside] * v0.z + w1[inside] * v1.z + w2[inside] * v2.z).astype(np.float32)
-
-    if not front_mask.any():
-        return albedo_lin, {"applied": False, "reason": "no_front_chest"}
-
-    srgb = _lin_to_srgb(albedo_lin[..., :3])
-    r, g, b = srgb[..., 0], srgb[..., 1], srgb[..., 2]
-    # Identify maroon kurta fabric (pinkish-crimson: r > g + 0.10, b > g - 0.02; excludes tan skin & brown leather where g > b + 0.06)
-    is_maroon = front_mask & ((r - g) > 0.10) & ((b - g) > -0.02) & (r > 0.25) & (r < 0.88)
-    center_collar = is_maroon & (np.abs(wx_map) <= 0.075 * (height / 1.60))
-    if center_collar.sum() < 40:
-        return albedo_lin, {"applied": False, "reason": "no_maroon_collar"}
-
-    scale = height / 1.60
-    collar_band = center_collar & (wz_map <= neck_z + 0.030 * scale)
-    if collar_band.sum() < 20:
-        collar_band = center_collar
-    z_collar_top = float(np.percentile(wz_map[collar_band], 99.0))
-    z_collar_mid = z_collar_top - 0.0080 * scale
-
-    # Collar dashed embroidery band curving gently upward along neck sides
-    u_col = wx_map / (0.072 * scale)
-    z_ring = z_collar_mid + 0.006 * scale * (u_col * u_col)
-    d_collar = np.abs(wz_map - z_ring)
-    dash_p = 0.013 * scale
-    dash_w = 0.0072 * scale
-    phase_x = np.mod(np.abs(wx_map) + 0.5 * dash_w, dash_p)
-    in_collar = is_maroon & (np.abs(wx_map) <= 0.072 * scale) & (phase_x <= dash_w)
-    cov_collar = np.clip((0.0022 * scale - d_collar) / (0.0010 * scale), 0.0, 1.0) * in_collar
-
-    # Vertical center placket dashed line descending cleanly below collar
-    z_placket_top = z_collar_mid - 0.011 * scale
-    z_placket_bot = z_collar_mid - 0.160 * scale
-    d_placket = np.abs(wx_map)
-    phase_z = np.mod(np.maximum(z_placket_top - wz_map, 0.0), dash_p)
-    in_placket = is_maroon & (wz_map <= z_placket_top) & (wz_map >= z_placket_bot) & (phase_z <= dash_w)
-    cov_placket = np.clip((0.0020 * scale - d_placket) / (0.0010 * scale), 0.0, 1.0) * in_placket
-
-    stitch_cov = np.maximum(cov_collar, cov_placket)
-    stitch_px = int((stitch_cov > 0.15).sum())
-    if stitch_px == 0:
-        return albedo_lin, {"applied": False, "reason": "zero_stitch_px"}
-
-    stitch_col = np.array([0.94, 0.92, 0.89], dtype=np.float32)
-    clean_srgb = srgb * (1.0 - stitch_cov[..., None]) + stitch_col[None, None, :] * stitch_cov[..., None]
-    out = albedo_lin.copy()
-    out[..., :3] = np.maximum(_srgb_to_lin(clean_srgb), 0.002)
-    return out, {"applied": True, "z_collar_top": round(z_collar_top, 4), "stitch_texels": stitch_px}
-
-
-def reapply_weighted_normals_if_needed(obj: bpy.types.Object, asset_type: str) -> None:
+def reapply_weighted_normals_if_needed(
+    obj: bpy.types.Object,
+    sharp_deg: float = 38.0,
+    restrict_to_uv_seams: bool = False,
+) -> None:
     me = obj.data
-    if getattr(me, "has_custom_normals", False):
+    if not restrict_to_uv_seams and getattr(me, "has_custom_normals", False):
         return
-    if len(me.polygons) == 0:
+    n_polys = len(me.polygons)
+    n_edges = len(me.edges)
+    if n_polys == 0:
         return
-    sharp_deg = 38.0 if asset_type == "prop" else 42.0
-    me.polygons.foreach_set("use_smooth", [True] * len(me.polygons))
-    if hasattr(me, "set_sharp_from_angle"):
-        me.set_sharp_from_angle(angle=math.radians(sharp_deg))
-    me.update()
     bpy.ops.object.select_all(action="DESELECT")
     obj.select_set(True)
     bpy.context.view_layer.objects.active = obj
+    if restrict_to_uv_seams and getattr(me, "has_custom_normals", False):
+        bpy.ops.mesh.customdata_custom_splitnormals_clear()
+        me.update()
+
+    pre_sharp = None
+    if not restrict_to_uv_seams and n_edges > 0 and "sharp_edge" in me.attributes:
+        attr = me.attributes["sharp_edge"]
+        if attr.domain == "EDGE" and attr.data_type == "BOOLEAN" and len(attr.data) == n_edges:
+            pre_sharp = np.empty(n_edges, dtype=bool)
+            attr.data.foreach_get("value", pre_sharp)
+
+    eff_sharp_deg = max(float(sharp_deg), 65.0) if restrict_to_uv_seams else float(sharp_deg)
+    me.polygons.foreach_set("use_smooth", [True] * n_polys)
+    if hasattr(me, "set_sharp_from_angle"):
+        me.set_sharp_from_angle(angle=math.radians(eff_sharp_deg))
+    if n_edges > 0 and "sharp_edge" in me.attributes:
+        attr = me.attributes["sharp_edge"]
+        if len(attr.data) == n_edges:
+            ang_sharp = np.empty(n_edges, dtype=bool)
+            attr.data.foreach_get("value", ang_sharp)
+            if restrict_to_uv_seams:
+                seam_mask = np.array([e.use_seam for e in me.edges], dtype=bool)
+                attr.data.foreach_set("value", (ang_sharp & seam_mask).tolist())
+            elif pre_sharp is not None and pre_sharp.any():
+                attr.data.foreach_set("value", (pre_sharp | ang_sharp).tolist())
+    me.update()
     mod = obj.modifiers.new("Forge3D_WeightedNormal", "WEIGHTED_NORMAL")
     mod.weight = 50
     mod.keep_sharp = True
@@ -1644,6 +1709,39 @@ def source_has_normal_map(source_obj: bpy.types.Object) -> bool:
     return False
 
 
+def source_has_pbr_maps(source_obj: bpy.types.Object) -> bool:
+    """Return True if Source_High has authored normal/roughness/metallic maps (calibrated PBR asset)."""
+    if source_has_normal_map(source_obj):
+        return True
+    for m in source_obj.data.materials:
+        bsdf = find_principled(m)
+        if not bsdf:
+            continue
+        for ch in ("Roughness", "Metallic"):
+            if ch in bsdf.inputs and bsdf.inputs[ch].is_linked:
+                return True
+    return False
+
+
+def source_has_emission(source_obj: bpy.types.Object) -> bool:
+    """Return True if Source_High uses non-zero Principled BSDF emission."""
+    for m in source_obj.data.materials:
+        bsdf = find_principled(m)
+        if not bsdf or "Emission Color" not in bsdf.inputs:
+            continue
+        ec = bsdf.inputs["Emission Color"]
+        es = bsdf.inputs.get("Emission Strength")
+        strength = float(es.default_value) if (es and not es.is_linked) else 1.0
+        if strength <= 0.01 and not (es and es.is_linked):
+            continue
+        if ec.is_linked:
+            return True
+        col = ec.default_value
+        if max(float(col[0]), float(col[1]), float(col[2])) > 0.02:
+            return True
+    return False
+
+
 def build_mobile_pbr_material(
     tex_dir: str,
     albedo_path: str,
@@ -1652,6 +1750,7 @@ def build_mobile_pbr_material(
     mask_orm_path: str,
     style: str,
     stylized_baked: bool = False,
+    emission_path: str | None = None,
 ) -> bpy.types.Material:
     """Build single clean Unity-URP-aligned mobile PBR material referencing external textures."""
     mat = bpy.data.materials.new("Forge3D_Mobile_PBR")
@@ -1685,16 +1784,16 @@ def build_mobile_pbr_material(
     ao_mul.blend_type = "MULTIPLY"
     ao_mul.clamp_result = True
     ao_mul.inputs[0].default_value = (
-        0.06 if (stylized_baked and style == "faceted")
-        else (0.08 if stylized_baked else (0.12 if style == "faceted" else 0.28))
+        0.04 if (stylized_baked and style == "faceted")
+        else (0.05 if (stylized_baked or style != "faceted") else 0.05)
     )
     ao_mul.location = (-80, 320)
     nt.links.new(n_alb.outputs["Color"], ao_mul.inputs[6])
     nt.links.new(n_ao.outputs["Color"], ao_mul.inputs[7])
     nt.links.new(ao_mul.outputs[2], bsdf.inputs["Base Color"])
 
-    # Normal (OpenGL +Y Tangent Space) — omitted in faceted mode and optional in stylized_quad
-    if style != "faceted" and normal_path and os.path.isfile(normal_path):
+    # Normal (OpenGL +Y Tangent Space)
+    if normal_path and os.path.isfile(normal_path):
         img_norm = bpy.data.images.load(normal_path, check_existing=True)
         img_norm.colorspace_settings.name = "Non-Color"
         n_norm = nt.nodes.new("ShaderNodeTexImage")
@@ -1732,11 +1831,21 @@ def build_mobile_pbr_material(
 
     if "IOR" in bsdf.inputs:
         bsdf.inputs["IOR"].default_value = 1.45
+
+    if emission_path and os.path.isfile(emission_path) and "Emission Color" in bsdf.inputs:
+        img_em = bpy.data.images.load(emission_path, check_existing=True)
+        img_em.colorspace_settings.name = "sRGB"
+        n_em = nt.nodes.new("ShaderNodeTexImage")
+        n_em.image = img_em
+        n_em.location = (-400, -560)
+        nt.links.new(n_em.outputs["Color"], bsdf.inputs["Emission Color"])
+        if "Emission Strength" in bsdf.inputs:
+            bsdf.inputs["Emission Strength"].default_value = 1.0
     return mat
 
 
 def resolve_trim_sheet_dir(source_obj: bpy.types.Object, tex_dir: str, explicit_dir: str = "") -> str | None:
-    """Locate shared Trim Sheet directory containing trim_albedo.png."""
+    """Locate shared Trim Sheet or clean Character Atlas directory."""
     candidates: list[str] = []
     if explicit_dir:
         candidates.append(explicit_dir)
@@ -1748,18 +1857,32 @@ def resolve_trim_sheet_dir(source_obj: bpy.types.Object, tex_dir: str, explicit_
                 p = bpy.path.abspath(n.image.filepath)
                 if p:
                     candidates.append(os.path.dirname(p))
-    # Fallback standard Bazaar trim sheet locations
+    # Fallback standard trim sheet locations
     asset_root = os.path.dirname(tex_dir)
-    out_root = os.path.dirname(asset_root)
     candidates.extend([
         os.path.join(asset_root, "trim_sheet"),
-        os.path.join(out_root, "env_quad_showcase", "trim_sheet"),
-        str(Path(__file__).resolve().parent.parent / "out" / "env_quad_showcase" / "trim_sheet"),
+        os.path.join(asset_root, "atlas"),
     ])
     for d in candidates:
-        if d and os.path.isfile(os.path.join(d, "trim_albedo.png")):
-            return os.path.abspath(d)
+        if not d or not os.path.isdir(d):
+            continue
+        for fname in ("trim_albedo.png", "char_albedo.png", "albedo.png"):
+            if os.path.isfile(os.path.join(d, fname)):
+                return os.path.abspath(d)
     return None
+
+
+def _has_authored_col_forge3d(obj: bpy.types.Object) -> bool:
+    """Return True if Mesh already carries a populated Col_Forge3D CORNER BYTE_COLOR attribute."""
+    me = obj.data
+    ca = me.color_attributes.get("Col_Forge3D")
+    if ca is None or ca.domain != "CORNER" or len(ca.data) != len(me.loops) or len(me.loops) == 0:
+        return False
+    arr = np.empty(len(me.loops) * 4, dtype=np.float32)
+    ca.data.foreach_get("color", arr)
+    arr = arr.reshape(-1, 4)
+    # Check that RGB isn't completely uninitialized/zero
+    return float(arr[:, :3].std()) > 1e-3 or float(arr[:, :3].mean()) > 0.05
 
 
 def build_trim_sheet_material(
@@ -1767,9 +1890,12 @@ def build_trim_sheet_material(
     normal_path: str | None,
     orm_path: str | None,
     emission_path: str | None,
+    is_unity_mask_orm: bool = False,
+    style: str = "stylized_quad",
 ) -> bpy.types.Material:
-    """Build Mat_Forge3D_BazaarTrim referencing the copied shared Trim Sheet textures."""
-    mat = bpy.data.materials.get("Mat_Forge3D_BazaarTrim") or bpy.data.materials.new("Mat_Forge3D_BazaarTrim")
+    """Build mobile PBR material referencing Trim Sheet or clean Character Atlas textures."""
+    mat_name = "Mat_Forge3D_CharAtlas" if is_unity_mask_orm else "Mat_Forge3D_TrimSheet"
+    mat = bpy.data.materials.get(mat_name) or bpy.data.materials.new(mat_name)
     mat.use_nodes = True
     nt = mat.node_tree
     nt.nodes.clear()
@@ -1796,9 +1922,20 @@ def build_trim_sheet_material(
         sep = nt.nodes.new("ShaderNodeSeparateColor")
         sep.location = (-160, -140)
         nt.links.new(tex_o.outputs["Color"], sep.inputs["Color"])
-        # trim_orm.png is R=AO, G=Roughness, B=Metallic
-        nt.links.new(sep.outputs["Green"], bsdf.inputs["Roughness"])
-        nt.links.new(sep.outputs["Blue"], bsdf.inputs["Metallic"])
+        if is_unity_mask_orm:
+            # Unity mask_orm: R=Metallic, G=AO, B=0, A=Smoothness
+            nt.links.new(sep.outputs["Red"], bsdf.inputs["Metallic"])
+            inv_smooth = nt.nodes.new("ShaderNodeMath")
+            inv_smooth.operation = "SUBTRACT"
+            inv_smooth.use_clamp = True
+            inv_smooth.inputs[0].default_value = 1.0
+            inv_smooth.location = (60, -160)
+            nt.links.new(tex_o.outputs["Alpha"], inv_smooth.inputs[1])
+            nt.links.new(inv_smooth.outputs["Value"], bsdf.inputs["Roughness"])
+        else:
+            # trim_orm.png: R=AO, G=Roughness, B=Metallic
+            nt.links.new(sep.outputs["Green"], bsdf.inputs["Roughness"])
+            nt.links.new(sep.outputs["Blue"], bsdf.inputs["Metallic"])
 
     if normal_path and os.path.isfile(normal_path):
         img_n = bpy.data.images.load(normal_path, check_existing=True)
@@ -1821,7 +1958,18 @@ def build_trim_sheet_material(
         nt.links.new(tex_e.outputs["Color"], bsdf.inputs["Emission Color"])
         bsdf.inputs["Emission Strength"].default_value = 2.8
 
+    if style in ("faceted", "stylized_quad") and "Specular IOR Level" in bsdf.inputs:
+        bsdf.inputs["Specular IOR Level"].default_value = 0.05 if style == "faceted" else 0.26
+
     return mat
+
+
+def _find_first_file(directory: str, names: tuple[str, ...]) -> tuple[str | None, str | None]:
+    for fn in names:
+        p = os.path.join(directory, fn)
+        if os.path.isfile(p):
+            return p, fn
+    return None, None
 
 
 def run_preserve_trim_uvs(
@@ -1837,7 +1985,7 @@ def run_preserve_trim_uvs(
     resolved_style: str,
     t0: float,
 ) -> int:
-    """Keep Source_High/LOD0 trim-sheet UVs untouched, transfer to LOD1/LOD2, reuse trim maps & bake Col_Forge3D."""
+    """Keep Source_High/LOD0 trim-sheet or character-atlas UVs untouched, transfer to LOD1/LOD2, load maps & preserve Col_Forge3D."""
     import shutil
     sc = bpy.context.scene
     sc["forge3d_preserved_trim_uvs"] = True
@@ -1857,37 +2005,58 @@ def run_preserve_trim_uvs(
 
     trim_src_dir = resolve_trim_sheet_dir(source_obj, tex_dir, args.trim_dir)
     if trim_src_dir is None:
-        raise RuntimeError("--preserve-trim-uvs could not locate trim_albedo.png on Source_High or trim_sheet dir")
+        raise RuntimeError("--preserve-trim-uvs could not locate trim_albedo.png or albedo.png/char_albedo.png")
+
+    src_alb, alb_name = _find_first_file(trim_src_dir, ("trim_albedo.png", "char_albedo.png", "albedo.png"))
+    src_nrm, nrm_name = _find_first_file(trim_src_dir, ("trim_normal.png", "char_normal.png", "normal.png"))
+    src_emi, emi_name = _find_first_file(trim_src_dir, ("trim_emission.png", "char_emission.png", "emission.png"))
+    src_mask_orm, _ = _find_first_file(trim_src_dir, ("mask_orm.png",))
+    src_trim_orm, orm_name = _find_first_file(trim_src_dir, ("trim_orm.png", "char_orm.png"))
+
+    if src_alb is None:
+        raise RuntimeError(f"No albedo map found in {trim_src_dir}")
+
+    def _copy_if_diff(src_p: str | None, dst_p: str) -> str | None:
+        if not src_p or not os.path.isfile(src_p):
+            return None
+        if os.path.abspath(src_p) != os.path.abspath(dst_p):
+            shutil.copy2(src_p, dst_p)
+        return dst_p
+
+    albedo_path = _copy_if_diff(src_alb, os.path.join(tex_dir, "albedo.png"))
+    normal_path = _copy_if_diff(src_nrm, os.path.join(tex_dir, "normal.png")) if src_nrm else None
+    emission_path = _copy_if_diff(src_emi, os.path.join(tex_dir, "emission.png")) if src_emi else None
 
     copied_trim = {}
-    for fn in ("trim_albedo.png", "trim_normal.png", "trim_orm.png", "trim_emission.png"):
-        src_f = os.path.join(trim_src_dir, fn)
-        if os.path.isfile(src_f):
-            dst_f = os.path.join(tex_dir, fn)
-            if os.path.abspath(src_f) != os.path.abspath(dst_f):
-                shutil.copy2(src_f, dst_f)
-            copied_trim[fn] = dst_f
-
-    albedo_path = os.path.join(tex_dir, "albedo.png")
-    shutil.copy2(copied_trim["trim_albedo.png"], albedo_path)
-
-    normal_path = None
-    if "trim_normal.png" in copied_trim:
-        normal_path = os.path.join(tex_dir, "normal.png")
-        shutil.copy2(copied_trim["trim_normal.png"], normal_path)
-
-    emission_path = None
-    if "trim_emission.png" in copied_trim:
-        emission_path = os.path.join(tex_dir, "emission.png")
-        shutil.copy2(copied_trim["trim_emission.png"], emission_path)
+    if alb_name and alb_name.startswith("trim_"):
+        copied_trim["trim_albedo.png"] = _copy_if_diff(src_alb, os.path.join(tex_dir, "trim_albedo.png"))
+    if nrm_name and nrm_name.startswith("trim_"):
+        copied_trim["trim_normal.png"] = _copy_if_diff(src_nrm, os.path.join(tex_dir, "trim_normal.png"))
+    if emi_name and emi_name.startswith("trim_"):
+        copied_trim["trim_emission.png"] = _copy_if_diff(src_emi, os.path.join(tex_dir, "trim_emission.png"))
+    if orm_name and orm_name.startswith("trim_"):
+        copied_trim["trim_orm.png"] = _copy_if_diff(src_trim_orm, os.path.join(tex_dir, "trim_orm.png"))
 
     ao_path = os.path.join(tex_dir, "ao.png")
     mask_orm_path = os.path.join(tex_dir, "mask_orm.png")
-    if "trim_orm.png" in copied_trim:
-        img_orm_src = bpy.data.images.load(copied_trim["trim_orm.png"], check_existing=False)
+    is_char_unity_orm = False
+
+    if src_mask_orm is not None and (src_trim_orm is None or alb_name in ("char_albedo.png", "albedo.png")):
+        # Character atlas already provides Unity URP mask_orm.png (R=Metallic, G=AO, B=0, A=Smoothness) — do NOT re-swizzle!
+        is_char_unity_orm = True
+        _copy_if_diff(src_mask_orm, mask_orm_path)
+        img_orm_src = bpy.data.images.load(mask_orm_path, check_existing=False)
         orm_arr = image_to_numpy(img_orm_src)
         bpy.data.images.remove(img_orm_src)
-        # trim_orm: R=AO, G=Roughness, B=Metallic -> Unity mask_orm: R=Metallic, G=AO, B=0, A=Smoothness
+        ao_gray = np.clip(orm_arr[..., 1], 0.0, 1.0)
+        ao_out = np.stack([ao_gray, ao_gray, ao_gray, np.ones_like(ao_gray)], axis=2)
+        save_numpy_png(ao_out, ao_path, color_mode="RGB", colorspace="Non-Color")
+        tex_size = int(ao_gray.shape[0])
+    elif src_trim_orm is not None:
+        img_orm_src = bpy.data.images.load(src_trim_orm, check_existing=False)
+        orm_arr = image_to_numpy(img_orm_src)
+        bpy.data.images.remove(img_orm_src)
+        # trim_orm/char_orm: R=AO, G=Roughness, B=Metallic -> Unity mask_orm: R=Metallic, G=AO, B=0, A=Smoothness
         ao_ch = np.clip(orm_arr[..., 0], 0.0, 1.0)
         rough_ch = np.clip(orm_arr[..., 1], 0.0, 1.0)
         met_ch = np.clip(orm_arr[..., 2], 0.0, 1.0)
@@ -1906,10 +2075,12 @@ def run_preserve_trim_uvs(
         save_numpy_png(mask_out, mask_orm_path, color_mode="RGBA", colorspace="Non-Color")
 
     mat = build_trim_sheet_material(
-        copied_trim.get("trim_albedo.png", albedo_path),
-        copied_trim.get("trim_normal.png"),
-        copied_trim.get("trim_orm.png"),
-        copied_trim.get("trim_emission.png"),
+        albedo_path,
+        normal_path,
+        mask_orm_path if is_char_unity_orm else copied_trim.get("trim_orm.png", mask_orm_path),
+        emission_path,
+        is_unity_mask_orm=(is_char_unity_orm or src_trim_orm is None),
+        style=resolved_style,
     )
 
     zs_lod0 = [v.co.z for v in lod0.data.vertices]
@@ -1922,9 +2093,12 @@ def run_preserve_trim_uvs(
         lod.hide_viewport = False
         lod.data.materials.clear()
         lod.data.materials.append(mat)
-        vcol_stats[lod.name] = bake_vertex_color_attribute(lod, ao_gray, z_min_lod0, z_max_lod0)
+        if _has_authored_col_forge3d(lod):
+            vcol_stats[lod.name] = {"baked": False, "preserved_existing": True, "attribute": "Col_Forge3D"}
+        else:
+            vcol_stats[lod.name] = bake_vertex_color_attribute(lod, ao_gray, z_min_lod0, z_max_lod0)
         if resolved_style == "stylized_quad":
-            reapply_weighted_normals_if_needed(lod, args.asset_type)
+            reapply_weighted_normals_if_needed(lod, sharp_deg=float(args.sharp_angle))
 
     if source_obj and source_obj.name in bpy.data.objects:
         bpy.data.objects.remove(source_obj, do_unlink=True)
@@ -1978,21 +2152,28 @@ def main() -> int:
     os.makedirs(os.path.dirname(report_path), exist_ok=True)
 
     profile_name, profile, qa_cfg, pipe_cfg = load_config(args.budgets, args.asset_type, args.role)
-    tex_size = int(profile.get("texture_size", 1024))
+    tex_size = int(args.tex_size) if int(args.tex_size) > 0 else int(profile.get("texture_size", 1024))
     head_boost = float(profile.get("head_texel_boost", 2.5))
     min_uv_cov = float(qa_cfg.get("uv_cov", 0.65))
     min_head_ratio = float(qa_cfg.get("head_texel_ratio", 1.8))
     pref_margin = float(pipe_cfg.get("uv_island_margin", 0.02))
+    delight_strength = float(pipe_cfg.get("delight_strength", 0.65))
 
     sc = bpy.context.scene
     resolved_style = args.style if args.style != "auto" else str(sc.get("forge3d_style", "detailed"))
+    sharp_angle = float(args.sharp_angle if args.sharp_angle > 0 else sc.get("forge3d_sharp_angle", 38.0))
 
     source_obj = bpy.data.objects.get("Source_High")
-    lod0 = bpy.data.objects.get("Mesh_LOD0")
-    lod1 = bpy.data.objects.get("Mesh_LOD1")
-    lod2 = bpy.data.objects.get("Mesh_LOD2")
-    if not all((source_obj, lod0, lod1, lod2)):
-        raise RuntimeError("Stage 2 blend must contain Source_High, Mesh_LOD0, Mesh_LOD1, Mesh_LOD2")
+    lod_objs = []
+    for k in range(4):
+        obj_k = bpy.data.objects.get(f"Mesh_LOD{k}")
+        if obj_k is not None:
+            lod_objs.append(obj_k)
+    if source_obj is None or not lod_objs:
+        raise RuntimeError("Stage 2 blend must contain Source_High and Mesh_LOD0")
+    lod0 = lod_objs[0]
+    lod1 = lod_objs[1] if len(lod_objs) > 1 else lod0
+    lod2 = lod_objs[2] if len(lod_objs) > 2 else lod1
 
     if args.preserve_trim_uvs:
         return run_preserve_trim_uvs(
@@ -2013,16 +2194,30 @@ def main() -> int:
         min_head_ratio=min_head_ratio,
     )
 
-    # 2. Project clean matching UVs onto LOD1 and LOD2 so all 3 LODs share one PBR atlas
-    project_uvs_from_lod0(lod0, lod1)
-    project_uvs_from_lod0(lod0, lod2)
+    # 2. Project clean matching UVs onto all remaining LODs so every LOD shares one PBR atlas
+    for lod_k in lod_objs[1:]:
+        project_uvs_from_lod0(lod0, lod_k)
 
-    # 3. Rasterize full-resolution UV coverage mask + world Z / curvature maps
+    # 2b. Reapply weighted/sharp normals BEFORE normal-map baking so tangent-space normal.png
+    # matches the final Mesh_LOD* shading tangent basis 100% (unwrap_lod0 clears split normals via bmesh)
+    use_weighted = bool(sc.get("forge3d_weighted_normals", True))
+    for lod in lod_objs:
+        if use_weighted:
+            reapply_weighted_normals_if_needed(
+                lod,
+                sharp_deg=sharp_angle,
+                restrict_to_uv_seams=(lod is lod0 and resolved_style == "detailed"),
+            )
+        else:
+            lod.data.polygons.foreach_set("use_smooth", [False] * len(lod.data.polygons))
+            lod.data.update()
+
+    # 3. Rasterize full-resolution UV coverage mask + world Z / curvature / world normal maps
     uv_tris, _, _ = extract_uv_triangles(lod0)
     hit_full, _ = rasterize_uv_triangles(uv_tris, tex_size)
     uv_mask = hit_full > 0
     curv_lod0 = compute_vertex_curvature(lod0)
-    wz_map, curv_map = rasterize_lod_world_and_curv(lod0, curv_lod0, tex_size)
+    wz_map, curv_map, nrm_map = rasterize_lod_world_and_curv(lod0, curv_lod0, tex_size)
     zs_lod0 = [v.co.z for v in lod0.data.vertices]
     z_min_lod0 = float(min(zs_lod0)) if zs_lod0 else 0.0
     z_max_lod0 = float(max(zs_lod0)) if zs_lod0 else 1.0
@@ -2042,9 +2237,26 @@ def main() -> int:
         bg.inputs["Color"].default_value = (1.0, 1.0, 1.0, 1.0)
         bg.inputs["Strength"].default_value = 1.0
 
-    # 5. Build smart smooth extruded bake cage (clamped per-vertex against self-intersection)
-    height = float(max(lod0.dimensions))
-    cage_extrude = args.cage_extrude if args.cage_extrude > 0.0 else max(height * 0.014, 0.010)
+    # 5. Build smart smooth extruded bake cage (tightly fitted to actual LOD0<->Source_High deviation)
+    height = max(float(max(lod0.dimensions)), 1e-3)
+    if args.cage_extrude > 0.0:
+        cage_extrude = args.cage_extrude
+    else:
+        sme = source_obj.data
+        sme.calc_loop_triangles()
+        src_bvh = BVHTree.FromPolygons(
+            [v.co.copy() for v in sme.vertices],
+            [tuple(lt.vertices) for lt in sme.loop_triangles],
+        )
+        verts_l = lod0.data.vertices
+        step_v = max(1, len(verts_l) // 1500)
+        dists = []
+        for vi in range(0, len(verts_l), step_v):
+            _loc, _nrm, _idx, dd = src_bvh.find_nearest(verts_l[vi].co)
+            if dd is not None:
+                dists.append(float(dd))
+        d_p95 = float(np.percentile(dists, 95.0)) if dists else height * 0.008
+        cage_extrude = min(max(d_p95 * 2.2, height * 0.008, 0.0005), max(height * 0.015, 0.010))
     max_ray = cage_extrude * 2.5
     cage_obj = build_smart_bake_cage(lod0, extrude_dist=cage_extrude)
 
@@ -2079,21 +2291,26 @@ def main() -> int:
     )
     restore_materials(source_obj, orig_mats)
 
-    # 6d. Bake NORMAL (Tangent Space OpenGL +Y) — skipped in faceted, and skipped in stylized_quad when weighted normals are used without source normal map
-    has_weighted_normals = bool(sc.get("forge3d_weighted_normals", False)) or (resolved_style == "stylized_quad")
-    lod0_budget = int(profile.get("lod0_max_tris", 4500))
-    src_welded_tris = int(sc.get("forge3d_source_welded_tris", len(source_obj.data.polygons)))
-    bake_normal = (resolved_style == "detailed") or (
-        resolved_style == "stylized_quad"
-        and (source_has_normal_map(source_obj) or (not has_weighted_normals and src_welded_tris > int(lod0_budget * 1.1)))
+    # 6d. Bake NORMAL (Tangent Space OpenGL +Y) from Source_High
+    normal_raw = run_bake(
+        source_obj, lod0, cage_obj, "NORMAL", tex_size, samples=16, max_ray_distance=max_ray, colorspace="Non-Color"
     )
-    normal_raw = None
-    if bake_normal:
-        normal_raw = run_bake(
-            source_obj, lod0, cage_obj, "NORMAL", tex_size, samples=8, max_ray_distance=max_ray, colorspace="Non-Color"
-        )
 
-    # 6e. Bake AO directly on watertight single-shell Mesh_LOD0 (eliminates black internal-shell AI artifacts!)
+    # 6d2. Optional EMISSION bake when source uses emissive surfaces (e.g. glowing visors/screens)
+    emission_raw = None
+    if source_has_emission(source_obj):
+        orig_mats = make_channel_emit_materials(
+            source_obj, "Emission Color", default_value=(0.0, 0.0, 0.0, 1.0), interpolation=interp
+        )
+        emission_raw = run_bake(
+            source_obj, lod0, cage_obj, "EMIT", tex_size, samples=4, max_ray_distance=max_ray, colorspace="sRGB"
+        )
+        restore_materials(source_obj, orig_mats)
+
+    # 6e. Bake CURVATURE from Source_High (captures fine ridges & crevices lost by decimation)
+    curv_raw = bake_source_curvature(source_obj, lod0, cage_obj, tex_size, max_ray)
+
+    # 6f. Bake AO directly on watertight single-shell Mesh_LOD0 (eliminates black internal-shell AI artifacts!)
     ao_raw = run_bake(
         source_obj,
         lod0,
@@ -2106,7 +2323,7 @@ def main() -> int:
         selected_to_active=False,
     )
 
-    # 7. Post-process: ray-miss inpainting + 16px Voronoi margin dilation
+    # 7. Post-process: ray-miss inpainting + margin dilation
     margin_px = max(4, int(args.bake_margin))
 
     # Valid masks (Cycles writes alpha=1 on ray hit, alpha=0 on ray miss)
@@ -2114,7 +2331,6 @@ def main() -> int:
     albedo_clean, alb_miss_before = inpaint_and_dilate(
         albedo_raw, uv_mask, alb_valid, margin_px=margin_px, fallback_rgb=(0.7, 0.7, 0.7)
     )
-    # Guard against pure-black ray-miss streaks & enforce physically plausible PBR dark floor (>= 4/255 sRGB)
     near_zero_alb = uv_mask & (albedo_clean[..., :3].max(axis=2) < 0.012)
     if near_zero_alb.any() and (uv_mask & ~near_zero_alb).any():
         bad_nrm = (normal_raw[..., 2] < 0.25) if normal_raw is not None else False
@@ -2125,13 +2341,16 @@ def main() -> int:
             )
     albedo_clean[..., :3] = np.maximum(albedo_clean[..., :3], 0.002)
 
-    # 7b. AI Specular Streak Delighting + Hair Bake-Bleed Cleanup
-    albedo_clean, delighted_px = delight_hair_specular_streaks(
-        albedo_clean, uv_mask, wz_map, z_min_lod0, height_lod0, args.asset_type
-    )
-    albedo_clean, hair_bleed_px = clean_hair_bake_bleed(
-        albedo_clean, uv_mask, wz_map, z_min_lod0, height_lod0, args.asset_type
-    )
+    # Curvature post-processing (high-poly curvature map, falling back to LOD0 rasterized curvature)
+    if curv_raw is not None:
+        curv_valid = uv_mask & (curv_raw[..., 3] > 0.5)
+        curv_clean, _ = inpaint_and_dilate(
+            curv_raw, uv_mask, curv_valid, margin_px=margin_px, fallback_rgb=(0.5, 0.5, 0.5)
+        )
+        curv_gray = np.clip(curv_clean[..., 0], 0.0, 1.0)
+    else:
+        curv_gray = np.clip(curv_map, 0.0, 1.0)
+    curv_out = np.stack([curv_gray, curv_gray, curv_gray, np.ones_like(curv_gray)], axis=2)
 
     # Normal post-processing: require alpha > 0.5 AND B > 0.25 (valid outward tangent normal)
     normal_clean = None
@@ -2148,37 +2367,44 @@ def main() -> int:
         normal_clean[..., :3] = np.clip(n_vec * 0.5 + 0.5, 0.0, 1.0)
         normal_clean[..., 3] = 1.0
 
-    # AO post-processing
+    # AO post-processing + subtle high-poly curvature crevice fold darkening
     ao_valid = uv_mask & (ao_raw[..., 3] > 0.5)
     ao_clean, ao_miss_before = inpaint_and_dilate(
         ao_raw, uv_mask, ao_valid, margin_px=margin_px, fallback_rgb=(1.0, 1.0, 1.0)
     )
-    # Keep AO softly lifted so crevices never go pitch black on mobile
-    ao_gray = np.clip(ao_clean[..., 0] * 0.85 + 0.15, 0.0, 1.0)
+    ao_base = np.clip(ao_clean[..., 0] * 0.85 + 0.15, 0.0, 1.0)
+    crevice_factor = 1.0 - 0.30 * np.clip((0.48 - curv_gray) / 0.35, 0.0, 1.0)
+    ao_gray = np.clip(ao_base * crevice_factor, 0.12, 1.0)
     ao_out = np.stack([ao_gray, ao_gray, ao_gray, np.ones_like(ao_gray)], axis=2)
 
-    # 7c. Stylized Look-Dev Bake (default ON for faceted & stylized_quad unless --no-stylize-bake)
+    # 7b. Generic Frequency-Separated Albedo Delighting (for raw AI meshes; skip on calibrated PBR assets)
+    delight_stats = {"applied": False}
+    if not args.no_delight:
+        if source_has_pbr_maps(source_obj):
+            delight_stats = {"applied": False, "skipped_reason": "source_has_pbr_maps"}
+        else:
+            albedo_clean, delight_stats = delight_albedo_generic(
+                albedo_clean, uv_mask, ao_gray, nrm_map, tex_size, strength=delight_strength
+            )
+            if delight_stats.get("applied"):
+                albedo_clean, _ = inpaint_and_dilate(
+                    albedo_clean, uv_mask, uv_mask, margin_px=margin_px, fallback_rgb=(0.7, 0.7, 0.7)
+                )
+
+    # 7c. Optional Stylized Look-Dev Bake (strictly opt-in via --stylize-bake)
+    albedo_denoise_stats = {"applied": False}
     stylize_stats = {"applied": False, "median_srgb_shift_u8": 0.0}
-    if resolved_style in ("faceted", "stylized_quad") and not args.no_stylize_bake:
+    if args.stylize_bake and not args.no_stylize_bake:
+        albedo_clean, albedo_denoise_stats = clean_stylized_albedo_bilateral(
+            albedo_clean, uv_mask, passes=2, radius=2, sigma_s=1.5, sigma_r=0.075
+        )
         albedo_clean, stylize_stats = apply_stylized_lookdev_bake(
-            albedo_clean, uv_mask, ao_gray, curv_map, wz_map, z_min_lod0, height_lod0,
+            albedo_clean, uv_mask, ao_gray, curv_gray, wz_map, z_min_lod0, height_lod0,
             neck_z=neck_z, asset_type=args.asset_type,
         )
-        # Re-dilate gutter smoothly so margins match stylized albedo
         albedo_clean, _ = inpaint_and_dilate(
             albedo_clean, uv_mask, uv_mask, margin_px=margin_px, fallback_rgb=(0.7, 0.7, 0.7)
         )
-
-    # 7d. Optional Kurta Nehru Collar & Front Placket Stitching
-    kurta_stitch_stats = {"applied": False}
-    if args.add_kurta_stitch and is_humanoid_type(args.asset_type):
-        albedo_clean, kurta_stitch_stats = add_kurta_embroidery_stitch(
-            albedo_clean, lod0, neck_z, tex_size, z_min_lod0, height_lod0
-        )
-        if kurta_stitch_stats.get("applied"):
-            albedo_clean, _ = inpaint_and_dilate(
-                albedo_clean, uv_mask, uv_mask, margin_px=margin_px, fallback_rgb=(0.7, 0.7, 0.7)
-            )
 
     # Metallic & Roughness post-processing -> Unity URP Mask ORM (R=Metallic, G=AO, B=0, A=Smoothness)
     met_valid = uv_mask & (metallic_raw[..., 3] > 0.5)
@@ -2199,20 +2425,27 @@ def main() -> int:
         axis=2,
     )
 
-    # 8. Save production PNG maps (no normal.png when omitted)
+    # 8. Save production PNG maps (albedo, normal, ao, curvature, mask_orm[, emission])
     albedo_path = os.path.join(tex_dir, "albedo.png")
     normal_path = os.path.join(tex_dir, "normal.png") if normal_clean is not None else None
     ao_path = os.path.join(tex_dir, "ao.png")
+    curvature_path = os.path.join(tex_dir, "curvature.png")
     mask_orm_path = os.path.join(tex_dir, "mask_orm.png")
+    emission_path = None
+    if emission_raw is not None:
+        em_valid = uv_mask & (emission_raw[..., 3] > 0.5)
+        em_clean, _ = inpaint_and_dilate(
+            emission_raw, uv_mask, em_valid, margin_px=margin_px, fallback_rgb=(0.0, 0.0, 0.0)
+        )
+        if float(em_clean[..., :3].max()) > 0.02:
+            emission_path = os.path.join(tex_dir, "emission.png")
+            save_numpy_png(em_clean, emission_path, color_mode="RGB", colorspace="sRGB")
 
     save_numpy_png(albedo_clean, albedo_path, color_mode="RGB", colorspace="sRGB")
     if normal_clean is not None and normal_path is not None:
         save_numpy_png(normal_clean, normal_path, color_mode="RGB", colorspace="Non-Color")
-    else:
-        stale_norm = os.path.join(tex_dir, "normal.png")
-        if os.path.isfile(stale_norm):
-            os.remove(stale_norm)
     save_numpy_png(ao_out, ao_path, color_mode="RGB", colorspace="Non-Color")
+    save_numpy_png(curv_out, curvature_path, color_mode="RGB", colorspace="Non-Color")
     save_numpy_png(orm_out, mask_orm_path, color_mode="RGBA", colorspace="Non-Color")
 
     # Compute final post-inpaint texture quality diagnostics
@@ -2227,26 +2460,21 @@ def main() -> int:
         normal_b_mean = 1.0
         normal_std = 0.0
 
-    # 9. Bake Vertex Color Attribute Col_Forge3D onto Mesh_LOD0/1/2 & assign single mobile PBR material
+    # 9. Bake Vertex Color Attribute Col_Forge3D onto all LODs & assign single mobile PBR material
     vcol_stats = {}
     mat = build_mobile_pbr_material(
         tex_dir, albedo_path, normal_path, ao_path, mask_orm_path, resolved_style,
         stylized_baked=bool(stylize_stats["applied"]),
+        emission_path=emission_path,
     )
-    for lod in (lod0, lod1, lod2):
+    for lod in lod_objs:
         lod.hide_render = False
         lod.hide_viewport = False
         lod.data.materials.clear()
         lod.data.materials.append(mat)
         vcol_stats[lod.name] = bake_vertex_color_attribute(lod, ao_gray, z_min_lod0, z_max_lod0)
-        if resolved_style == "stylized_quad":
-            reapply_weighted_normals_if_needed(lod, args.asset_type)
-        else:
-            use_smooth = resolved_style != "faceted"
-            lod.data.polygons.foreach_set("use_smooth", [use_smooth] * len(lod.data.polygons))
-            lod.data.update()
 
-    # Remove Source_High and Bake_Cage so Stage 4 (rigging) gets a clean, lightweight 3-LOD blend
+    # Remove Source_High and Bake_Cage so Stage 4 (rigging) gets a clean, lightweight LOD blend
     for obj in (source_obj, cage_obj):
         if obj and obj.name in bpy.data.objects:
             bpy.data.objects.remove(obj, do_unlink=True)
@@ -2270,9 +2498,8 @@ def main() -> int:
         "cage_extrude_m": round(float(cage_extrude), 5),
         "bake_margin_px": margin_px,
         "preserved_trim_uvs": False,
-        "delighted_hair_texels": delighted_px,
-        "hair_bleed_cleaned_texels": hair_bleed_px,
-        "kurta_stitch": kurta_stitch_stats,
+        "delight": delight_stats,
+        "albedo_bilateral_cleanup": albedo_denoise_stats,
         "stylized_lookdev_bake": stylize_stats,
         "vertex_colors": vcol_stats,
         "uv_metrics": uv_metrics,
@@ -2289,7 +2516,9 @@ def main() -> int:
             "albedo": albedo_path,
             "normal": normal_path,
             "ao": ao_path,
+            "curvature": curvature_path,
             "mask_orm": mask_orm_path,
+            "emission": emission_path,
         },
         "elapsed_sec": round(time.perf_counter() - t0, 2),
     }

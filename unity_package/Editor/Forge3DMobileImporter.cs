@@ -27,8 +27,65 @@ public class Forge3DMobileImporter : AssetPostprocessor
         public string unity_animation_type;
         public string armature_name;
         public int bone_count;
+        public string[] bones;
         public int max_skin_weights;
     }
+
+    private struct HumanoidBoneEntry
+    {
+        public HumanBodyBones bodyBone;
+        public string fbxBoneName;
+        public bool isFinger;
+
+        public HumanoidBoneEntry(HumanBodyBones bodyBone, string fbxBoneName, bool isFinger = false)
+        {
+            this.bodyBone = bodyBone;
+            this.fbxBoneName = fbxBoneName;
+            this.isFinger = isFinger;
+        }
+    }
+
+    // 28-Bone Forge3D Humanoid Mecanim Map (22 core + 6 mobile thumb/index/middle proximal bones)
+    private static readonly HumanoidBoneEntry[] Forge3DHumanoidBones = new[]
+    {
+        new HumanoidBoneEntry(HumanBodyBones.Hips, "Hips"),
+        new HumanoidBoneEntry(HumanBodyBones.Spine, "Spine"),
+        new HumanoidBoneEntry(HumanBodyBones.Chest, "Chest"),
+        new HumanoidBoneEntry(HumanBodyBones.UpperChest, "UpperChest"),
+        new HumanoidBoneEntry(HumanBodyBones.Neck, "Neck"),
+        new HumanoidBoneEntry(HumanBodyBones.Head, "Head"),
+        new HumanoidBoneEntry(HumanBodyBones.LeftShoulder, "LeftShoulder"),
+        new HumanoidBoneEntry(HumanBodyBones.LeftUpperArm, "LeftUpperArm"),
+        new HumanoidBoneEntry(HumanBodyBones.LeftLowerArm, "LeftLowerArm"),
+        new HumanoidBoneEntry(HumanBodyBones.LeftHand, "LeftHand"),
+        new HumanoidBoneEntry(HumanBodyBones.RightShoulder, "RightShoulder"),
+        new HumanoidBoneEntry(HumanBodyBones.RightUpperArm, "RightUpperArm"),
+        new HumanoidBoneEntry(HumanBodyBones.RightLowerArm, "RightLowerArm"),
+        new HumanoidBoneEntry(HumanBodyBones.RightHand, "RightHand"),
+        new HumanoidBoneEntry(HumanBodyBones.LeftUpperLeg, "LeftUpperLeg"),
+        new HumanoidBoneEntry(HumanBodyBones.LeftLowerLeg, "LeftLowerLeg"),
+        new HumanoidBoneEntry(HumanBodyBones.LeftFoot, "LeftFoot"),
+        new HumanoidBoneEntry(HumanBodyBones.LeftToes, "LeftToes"),
+        new HumanoidBoneEntry(HumanBodyBones.RightUpperLeg, "RightUpperLeg"),
+        new HumanoidBoneEntry(HumanBodyBones.RightLowerLeg, "RightLowerLeg"),
+        new HumanoidBoneEntry(HumanBodyBones.RightFoot, "RightFoot"),
+        new HumanoidBoneEntry(HumanBodyBones.RightToes, "RightToes"),
+        new HumanoidBoneEntry(HumanBodyBones.LeftThumbProximal, "LeftThumbProximal", true),
+        new HumanoidBoneEntry(HumanBodyBones.LeftIndexProximal, "LeftIndexProximal", true),
+        new HumanoidBoneEntry(HumanBodyBones.LeftMiddleProximal, "LeftMiddleProximal", true),
+        new HumanoidBoneEntry(HumanBodyBones.RightThumbProximal, "RightThumbProximal", true),
+        new HumanoidBoneEntry(HumanBodyBones.RightIndexProximal, "RightIndexProximal", true),
+        new HumanoidBoneEntry(HumanBodyBones.RightMiddleProximal, "RightMiddleProximal", true),
+    };
+
+    private static readonly string[] MandatoryHumanoidBones = new[]
+    {
+        "Hips", "Spine", "Head",
+        "LeftUpperArm", "LeftLowerArm", "LeftHand",
+        "RightUpperArm", "RightLowerArm", "RightHand",
+        "LeftUpperLeg", "LeftLowerLeg", "LeftFoot",
+        "RightUpperLeg", "RightLowerLeg", "RightFoot",
+    };
 
     [Serializable]
     private class ManifestLods
@@ -235,13 +292,17 @@ public class Forge3DMobileImporter : AssetPostprocessor
             importer.animationType = ModelImporterAnimationType.Human;
             importer.avatarSetup = ModelImporterAvatarSetup.CreateFromThisModel;
             importer.optimizeGameObjects = false;
+            ConfigureForge3DHumanDescription(importer, manifest);
         }
         else if (assetType == "clothes")
         {
-            bool useHuman = string.Equals(animType, "Humanoid", StringComparison.OrdinalIgnoreCase);
+            bool hasFullHumanoid = HasMandatoryHumanoidBones(manifest);
+            bool useHuman = string.Equals(animType, "Humanoid", StringComparison.OrdinalIgnoreCase) && hasFullHumanoid;
             importer.animationType = useHuman ? ModelImporterAnimationType.Human : ModelImporterAnimationType.Generic;
-            importer.avatarSetup = ModelImporterAvatarSetup.CreateFromThisModel;
+            importer.avatarSetup = useHuman ? ModelImporterAvatarSetup.CreateFromThisModel : ModelImporterAvatarSetup.NoAvatar;
             importer.optimizeGameObjects = false;
+            if (useHuman)
+                ConfigureForge3DHumanDescription(importer, manifest);
         }
         else if (assetType == "creature")
         {
@@ -255,6 +316,69 @@ public class Forge3DMobileImporter : AssetPostprocessor
             if (hasBones)
                 importer.avatarSetup = ModelImporterAvatarSetup.CreateFromThisModel;
         }
+    }
+
+    private static bool HasMandatoryHumanoidBones(Forge3DManifest manifest)
+    {
+        if (manifest == null || manifest.rig == null || manifest.rig.bones == null || manifest.rig.bones.Length == 0)
+            return false;
+        var boneSet = new HashSet<string>(manifest.rig.bones, StringComparer.OrdinalIgnoreCase);
+        for (int i = 0; i < MandatoryHumanoidBones.Length; i++)
+        {
+            if (!boneSet.Contains(MandatoryHumanoidBones[i]))
+                return false;
+        }
+        return true;
+    }
+
+    private static void ConfigureForge3DHumanDescription(ModelImporter importer, Forge3DManifest manifest)
+    {
+        HashSet<string> manifestBoneSet = null;
+        if (manifest != null && manifest.rig != null && manifest.rig.bones != null && manifest.rig.bones.Length > 0)
+            manifestBoneSet = new HashSet<string>(manifest.rig.bones, StringComparer.OrdinalIgnoreCase);
+
+        bool includeFingersByCount = manifest != null && manifest.rig != null && manifest.rig.bone_count >= 28;
+        string[] traitNames = HumanTrait.BoneName;
+
+        var humanBones = new List<HumanBone>(Forge3DHumanoidBones.Length);
+        for (int i = 0; i < Forge3DHumanoidBones.Length; i++)
+        {
+            HumanoidBoneEntry entry = Forge3DHumanoidBones[i];
+            if (manifestBoneSet != null)
+            {
+                if (!manifestBoneSet.Contains(entry.fbxBoneName))
+                    continue;
+            }
+            else if (entry.isFinger && !includeFingersByCount)
+            {
+                continue;
+            }
+
+            int traitIdx = (int)entry.bodyBone;
+            string humanName = (traitNames != null && traitIdx >= 0 && traitIdx < traitNames.Length)
+                ? traitNames[traitIdx]
+                : entry.bodyBone.ToString();
+
+            var hb = new HumanBone
+            {
+                humanName = humanName,
+                boneName = entry.fbxBoneName,
+            };
+            hb.limit.useDefaultValues = true;
+            humanBones.Add(hb);
+        }
+
+        HumanDescription desc = importer.humanDescription;
+        desc.human = humanBones.ToArray();
+        desc.upperArmTwist = 0.5f;
+        desc.lowerArmTwist = 0.5f;
+        desc.upperLegTwist = 0.5f;
+        desc.lowerLegTwist = 0.5f;
+        desc.armStretch = 0.05f;
+        desc.legStretch = 0.05f;
+        desc.feetSpacing = 0.0f;
+        desc.hasTranslationDoF = false;
+        importer.humanDescription = desc;
     }
 
     // -----------------------------------------------------------------------
@@ -628,20 +752,30 @@ public class Forge3DMobileImporter : AssetPostprocessor
                     allOk = false;
                 }
 
-                // Verify Humanoid Avatar if humanoid
-                if (string.Equals(manifest.type, "humanoid", StringComparison.OrdinalIgnoreCase))
+                // Verify Humanoid Avatar if humanoid / hero / npc
+                string verifyType = (manifest.type ?? "").ToLowerInvariant();
+                if (verifyType == "humanoid" || verifyType == "hero" || verifyType == "npc")
                 {
                     Avatar avatar = AssetDatabase.LoadAllAssetsAtPath(fbxAssetPath).OfType<Avatar>().FirstOrDefault();
                     bool isValid = avatar != null && avatar.isValid;
                     bool isHuman = avatar != null && avatar.isHuman;
-                    Debug.Log($"[Forge3D Verify] {manifest.name} Avatar.isValid == {isValid}");
-                    Debug.Log($"[Forge3D Verify] {manifest.name} Avatar.isHuman == {isHuman}");
+                    int mappedCount = mi.humanDescription.human != null ? mi.humanDescription.human.Length : 0;
+                    Debug.Log($"[Forge3D Verify] {manifest.name} Avatar.isValid == {isValid}, Avatar.isHuman == {isHuman}, HumanMapped={mappedCount}");
 
                     if (!isValid || !isHuman)
                     {
                         Debug.LogError($"[Forge3D Verify] FAIL: Humanoid Avatar invalid for {manifest.name} (avatar={(avatar != null ? avatar.name : "null")}, isValid={isValid}, isHuman={isHuman})");
                         allOk = false;
                     }
+                }
+                else if (verifyType == "clothes")
+                {
+                    if (mi.optimizeGameObjects)
+                    {
+                        Debug.LogError($"[Forge3D Verify] FAIL: Modular clothes {manifest.name} has optimizeGameObjects == True (must keep bone transforms for ModularEquipmentAttacher)");
+                        allOk = false;
+                    }
+                    Debug.Log($"[Forge3D Verify] {manifest.name} Modular Clothes verified (animationType={mi.animationType}, optimizeGameObjects={mi.optimizeGameObjects})");
                 }
 
                 // Verify Android ASTC texture overrides

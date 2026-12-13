@@ -46,14 +46,35 @@ def parse_args():
     if len(argv) < 3:
         raise SystemExit(
             "Usage: blender -b stage4_rigged.blend -P showcase_chotu.py -- "
-            "<ref_sheet_img> <stage1_blend> <out_dir> [--skip-video] [--encode-only]"
+            "<ref_sheet_img> <stage1_blend> <out_dir> [--skip-video] [--encode-only] "
+            "[--modular-dir <dir>] [--v3-dir <dir>]"
         )
     ref_img = os.path.abspath(argv[0])
     stage1_blend = os.path.abspath(argv[1])
     out_dir = os.path.abspath(argv[2])
-    skip_video = "--skip-video" in argv[3:]
-    encode_only = "--encode-only" in argv[3:]
-    return ref_img, stage1_blend, out_dir, skip_video, encode_only
+    rest = argv[3:]
+    skip_video = "--skip-video" in rest
+    encode_only = "--encode-only" in rest
+
+    modular_dir = None
+    if "--modular-dir" in rest:
+        idx = rest.index("--modular-dir")
+        if idx + 1 < len(rest):
+            modular_dir = os.path.abspath(rest[idx + 1])
+
+    v3_dir = None
+    if "--v3-dir" in rest:
+        idx = rest.index("--v3-dir")
+        if idx + 1 < len(rest):
+            v3_dir = os.path.abspath(rest[idx + 1])
+
+    raw_stage1 = None
+    if "--raw-stage1" in rest:
+        idx = rest.index("--raw-stage1")
+        if idx + 1 < len(rest):
+            raw_stage1 = os.path.abspath(rest[idx + 1])
+
+    return ref_img, stage1_blend, out_dir, skip_video, encode_only, modular_dir, v3_dir, raw_stage1
 
 
 # ---------------------------------------------------------------------------
@@ -85,18 +106,28 @@ def set_bone_rot(arm, bone_name, axis_angles):
     pb.rotation_quaternion = (r_rest.inverted() @ q_arm @ r_rest).normalized()
 
 
-def ground_armature_to_floor(arm, mesh_obj, clearance=0.0):
+def ground_armature_to_floor(arm, mesh_objs, clearance=0.0):
     bpy.context.view_layer.update()
+    if not isinstance(mesh_objs, (list, tuple)):
+        mesh_objs = [mesh_objs]
     deps = bpy.context.evaluated_depsgraph_get()
-    ev = mesh_obj.evaluated_get(deps)
-    me = ev.to_mesh()
-    try:
-        mw = ev.matrix_world
-        min_z = min((mw @ v.co).z for v in me.vertices)
-    finally:
-        ev.to_mesh_clear()
-    arm.location.z += (clearance - min_z)
-    bpy.context.view_layer.update()
+    min_z = 1e9
+    for mesh_obj in mesh_objs:
+        if mesh_obj is None:
+            continue
+        ev = mesh_obj.evaluated_get(deps)
+        ev_me = ev.to_mesh()
+        try:
+            mw = ev.matrix_world
+            if len(ev_me.vertices) > 0:
+                mz = min((mw @ v.co).z for v in ev_me.vertices)
+                if mz < min_z:
+                    min_z = mz
+        finally:
+            ev.to_mesh_clear()
+    if min_z < 1e8:
+        arm.location.z += (clearance - min_z)
+        bpy.context.view_layer.update()
 
 
 def aim_bone_towards(arm, bone_name, target_world):
@@ -135,19 +166,21 @@ def set_bone_world_flat_yaw(arm, bone_name, yaw_deg):
     bpy.context.view_layer.update()
 
 
-def enforce_thinking_hand_clearance(arm, mesh_obj, min_clearance=0.005):
-    """Ensure RightHand vertices stay >= min_clearance away from head vertices via BVH check."""
+def enforce_thinking_hand_clearance(arm, mesh_obj, min_clearance=0.004):
+    """Ensure RightHand + right finger vertices stay >= min_clearance away from head vertices via BVH check."""
     from mathutils.bvhtree import BVHTree
 
     arm_bones = {
         "RightShoulder", "RightUpperArm", "RightLowerArm", "RightHand",
+        "RightThumbProximal", "RightIndexProximal", "RightMiddleProximal",
         "LeftShoulder", "LeftUpperArm", "LeftLowerArm", "LeftHand",
+        "LeftThumbProximal", "LeftIndexProximal", "LeftMiddleProximal",
     }
+    right_hand_bones = {"RightHand", "RightThumbProximal", "RightIndexProximal", "RightMiddleProximal"}
     arm_vg_idxs = {vg.index for vg in mesh_obj.vertex_groups if vg.name in arm_bones}
-    rh_vg = mesh_obj.vertex_groups.get("RightHand")
-    if rh_vg is None:
+    rh_vg_idxs = {vg.index for vg in mesh_obj.vertex_groups if vg.name in right_hand_bones}
+    if not rh_vg_idxs:
         return 1.0
-    rh_vg_idx = rh_vg.index
 
     head_v_set = set()
     hand_v_indices = []
@@ -155,11 +188,11 @@ def enforce_thinking_hand_clearance(arm, mesh_obj, min_clearance=0.005):
         w_rh = 0.0
         w_arm = 0.0
         for g in v.groups:
-            if g.group == rh_vg_idx:
-                w_rh = g.weight
+            if g.group in rh_vg_idxs:
+                w_rh += g.weight
             if g.group in arm_vg_idxs:
                 w_arm += g.weight
-        if w_rh >= 0.30:
+        if w_rh >= 0.25:
             hand_v_indices.append(v.index)
         elif v.co.z >= 1.21 and w_arm < 0.10:
             head_v_set.add(v.index)
@@ -176,8 +209,8 @@ def enforce_thinking_hand_clearance(arm, mesh_obj, min_clearance=0.005):
     if not head_tris:
         return 1.0
 
-    lower_target = Vector((-0.025, -0.125, 1.155))
-    hand_target = Vector((-0.006, -0.112, 1.198))
+    lower_target = Vector((-0.022, -0.118, 1.178))
+    hand_target = Vector((-0.005, -0.100, 1.216))
     best_dist = 0.0
 
     for it in range(14):
@@ -517,7 +550,7 @@ def build_duct_tape_prop(arm):
     obj.parent = arm
     obj.parent_type = "BONE"
     obj.parent_bone = "RightHand"
-    obj.location = Vector((0.0, -0.015, 0.024))
+    obj.location = Vector((-0.032, -0.010, 0.008))
     obj.rotation_mode = "QUATERNION"
     obj.rotation_quaternion = Euler((math.radians(90), math.radians(8), math.radians(-10)), "XYZ").to_quaternion()
     return obj
@@ -606,7 +639,7 @@ def build_jugaad_gadget_prop(arm):
     obj.parent = arm
     obj.parent_type = "BONE"
     obj.parent_bone = "LeftHand"
-    obj.location = Vector((0.022, 0.012, -0.022))
+    obj.location = Vector((0.036, -0.006, -0.008))
     obj.rotation_mode = "QUATERNION"
     obj.rotation_quaternion = Euler((math.radians(-90), math.radians(82), math.radians(-12)), "XYZ").to_quaternion()
     return obj
@@ -631,8 +664,8 @@ def build_satchel_glow(arm, mesh_obj=None):
     bpy.context.scene.collection.objects.link(obj)
 
     pt_data = bpy.data.lights.new("Satchel_GlowLight", "POINT")
-    pt_data.energy = 4.5
-    pt_data.shadow_soft_size = 0.06
+    pt_data.energy = 2.2
+    pt_data.shadow_soft_size = 0.05
     pt_data.color = (0.04, 0.88, 1.0)
     pt_obj = bpy.data.objects.new("Satchel_GlowLight", pt_data)
     bpy.context.scene.collection.objects.link(pt_obj)
@@ -664,11 +697,13 @@ def set_bone_child_world_rot(arm, bone_name, prop_obj, world_euler_deg):
     bpy.context.view_layer.update()
 
 
-def snap_satchel_glow_to_posed_mesh(mesh_obj, glow_obj, glow_light, satchel_v_indices):
+def snap_satchel_glow_to_posed_mesh(mesh_obj, glow_obj, glow_light, satchel_v_indices, has_native_emission=False, enable_light=True):
     """Snap Satchel_Glow & its local cyan bounce light directly onto evaluated posed satchel vertices."""
-    if glow_obj.hide_render:
+    if not enable_light or (glow_obj.hide_render and not has_native_emission):
         glow_light.hide_render = True
         return
+    if has_native_emission:
+        glow_obj.hide_render = True
     glow_light.hide_render = False
     if not satchel_v_indices:
         return
@@ -695,11 +730,20 @@ def snap_satchel_glow_to_posed_mesh(mesh_obj, glow_obj, glow_light, satchel_v_in
     glow_light.location = c + n_out * 0.050
 
 
+def apply_finger_curl(arm, side, thumb_deg=(36.0, 28.0), index_deg=65.0, middle_deg=72.0):
+    """Curl or extend mobile 3-bone hand (ThumbProximal, IndexProximal, MiddleProximal) in armature space."""
+    sign = 1.0 if side == "Left" else -1.0
+    t_z, t_y = thumb_deg
+    set_bone_rot(arm, f"{side}ThumbProximal", [((0, 0, 1), sign * t_z), ((0, 1, 0), sign * t_y)])
+    set_bone_rot(arm, f"{side}IndexProximal", [((0, 1, 0), sign * index_deg)])
+    set_bone_rot(arm, f"{side}MiddleProximal", [((0, 1, 0), sign * middle_deg)])
+
+
 # ---------------------------------------------------------------------------
 # Action Pose Definitions (Verified against Mesh_LOD0 + stage4_rigged.blend)
 # ---------------------------------------------------------------------------
 
-def apply_showcase_pose(arm, mesh_obj, pose_name, tape_obj, gadget_obj, glow_obj, glow_light=None, satchel_v_indices=None):
+def apply_showcase_pose(arm, mesh_obj, pose_name, tape_obj, gadget_obj, glow_obj, glow_light=None, satchel_v_indices=None, has_native_emission=False):
     reset_pose(arm)
     tape_obj.hide_render = True
     gadget_obj.hide_render = True
@@ -708,7 +752,7 @@ def apply_showcase_pose(arm, mesh_obj, pose_name, tape_obj, gadget_obj, glow_obj
         glow_light.hide_render = True
 
     if pose_name == "hips":
-        glow_obj.hide_render = False
+        glow_obj.hide_render = has_native_emission
         set_bone_rot(arm, "Spine", [((1, 0, 0), -2.0)])
         set_bone_rot(arm, "Head", [((0, 0, 1), 6.0), ((1, 0, 0), -2.0)])
         # Widen elbows cleanly (UpperArm ±42 deg, LowerArm ±68 deg) for zero hip/satchel hand clipping
@@ -716,11 +760,13 @@ def apply_showcase_pose(arm, mesh_obj, pose_name, tape_obj, gadget_obj, glow_obj
         set_bone_rot(arm, "LeftUpperArm", [((0, 1, 0), 42.0), ((0, 0, 1), -6.0)])
         set_bone_rot(arm, "LeftLowerArm", [((0, 1, 0), 68.0), ((0, 0, 1), -10.0)])
         set_bone_rot(arm, "LeftHand", [((0, 1, 0), 18.0)])
+        apply_finger_curl(arm, "Left", thumb_deg=(24.0, 18.0), index_deg=28.0, middle_deg=36.0)
 
         set_bone_rot(arm, "RightShoulder", [((0, 1, 0), -4.0)])
         set_bone_rot(arm, "RightUpperArm", [((0, 1, 0), -42.0), ((0, 0, 1), 6.0)])
         set_bone_rot(arm, "RightLowerArm", [((0, 1, 0), -68.0), ((0, 0, 1), 10.0)])
         set_bone_rot(arm, "RightHand", [((0, 1, 0), -18.0)])
+        apply_finger_curl(arm, "Right", thumb_deg=(24.0, 18.0), index_deg=28.0, middle_deg=36.0)
 
         set_bone_rot(arm, "LeftUpperLeg", [((0, 1, 0), -4.0)])
         set_bone_rot(arm, "RightUpperLeg", [((0, 1, 0), 4.0)])
@@ -733,41 +779,48 @@ def apply_showcase_pose(arm, mesh_obj, pose_name, tape_obj, gadget_obj, glow_obj
         set_bone_rot(arm, "Chest", [((0, 0, 1), -8.0)])
         set_bone_rot(arm, "Head", [((1, 0, 0), -6.0), ((0, 0, 1), -28.0)])
 
-        # Left leg extended forward-down; Right leg kicked visibly behind
+        # Left leg extended forward-down; Right leg kicked visibly behind with Toes push-off flex
         set_bone_rot(arm, "LeftUpperLeg", [((1, 0, 0), -58.0)])
         set_bone_rot(arm, "LeftLowerLeg", [((1, 0, 0), 42.0)])
         set_bone_rot(arm, "LeftFoot", [((1, 0, 0), 10.0)])
+        set_bone_rot(arm, "LeftToes", [((1, 0, 0), -14.0)])
         set_bone_rot(arm, "RightUpperLeg", [((1, 0, 0), 46.0)])
         set_bone_rot(arm, "RightLowerLeg", [((1, 0, 0), 68.0)])
         set_bone_rot(arm, "RightFoot", [((1, 0, 0), 20.0)])
+        set_bone_rot(arm, "RightToes", [((1, 0, 0), -26.0)])
 
-        # Opposite arm swing: Left arm forward-up, Right arm back-bent cleanly at 86 deg
+        # Opposite arm swing: Left arm forward-up, Right arm back-bent with crisp curled fists
         set_bone_rot(arm, "LeftShoulder", [((0, 0, 1), -6.0)])
         set_bone_rot(arm, "LeftUpperArm", [((0, 1, 0), 50.0), ((0, 0, 1), -26.0)])
         set_bone_rot(arm, "LeftLowerArm", [((0, 0, 1), -84.0), ((0, 1, 0), 10.0)])
         set_bone_rot(arm, "LeftHand", [((0, 0, 1), -12.0), ((1, 0, 0), 6.0)])
+        apply_finger_curl(arm, "Left", thumb_deg=(48.0, 42.0), index_deg=82.0, middle_deg=88.0)
 
         set_bone_rot(arm, "RightShoulder", [((0, 0, 1), 6.0)])
         set_bone_rot(arm, "RightUpperArm", [((0, 1, 0), -52.0), ((0, 0, 1), -28.0)])
         set_bone_rot(arm, "RightLowerArm", [((0, 0, 1), 88.0), ((0, 1, 0), -10.0)])
         set_bone_rot(arm, "RightHand", [((0, 0, 1), 12.0), ((1, 0, 0), -6.0)])
+        apply_finger_curl(arm, "Right", thumb_deg=(48.0, 42.0), index_deg=82.0, middle_deg=88.0)
 
         arm.rotation_euler = Euler((0.0, 0.0, math.radians(52.0)), "XYZ")
         ground_armature_to_floor(arm, mesh_obj, clearance=0.04)
 
     elif pose_name == "point":
-        glow_obj.hide_render = False
+        glow_obj.hide_render = has_native_emission
         set_bone_rot(arm, "Spine", [((0, 0, 1), 8.0)])
         set_bone_rot(arm, "Chest", [((0, 0, 1), 12.0)])
         set_bone_rot(arm, "Head", [((0, 0, 1), -10.0), ((1, 0, 0), 4.0)])
-        # Left arm extended pointing straight out (+X)
+        # Left arm extended pointing straight out (+X) with razor-clear LeftIndexProximal extended
         set_bone_rot(arm, "LeftShoulder", [((0, 1, 0), -4.0)])
         set_bone_rot(arm, "LeftUpperArm", [((0, 1, 0), 4.0), ((0, 0, 1), -10.0)])
         set_bone_rot(arm, "LeftLowerArm", [((0, 0, 1), -4.0)])
-        # Right arm down in stern stance
+        set_bone_rot(arm, "LeftHand", [((0, 1, 0), -2.0)])
+        apply_finger_curl(arm, "Left", thumb_deg=(54.0, 42.0), index_deg=-2.0, middle_deg=92.0)
+        # Right arm down in stern stance with curled fist
         set_bone_rot(arm, "RightShoulder", [((0, 1, 0), -6.0)])
         set_bone_rot(arm, "RightUpperArm", [((0, 1, 0), -70.0), ((0, 0, 1), 8.0)])
         set_bone_rot(arm, "RightLowerArm", [((0, 0, 1), 28.0)])
+        apply_finger_curl(arm, "Right", thumb_deg=(48.0, 40.0), index_deg=84.0, middle_deg=90.0)
         set_bone_rot(arm, "LeftUpperLeg", [((0, 1, 0), -4.0)])
         set_bone_rot(arm, "RightUpperLeg", [((0, 1, 0), 4.0)])
         ground_armature_to_floor(arm, mesh_obj, clearance=0.0)
@@ -794,11 +847,13 @@ def apply_showcase_pose(arm, mesh_obj, pose_name, tape_obj, gadget_obj, glow_obj
         set_bone_rot(arm, "LeftUpperArm", [((0, 1, 0), 26.0), ((0, 0, 1), -16.0)])
         set_bone_rot(arm, "LeftLowerArm", [((0, 1, 0), -106.0), ((0, 0, 1), -12.0)])
         set_bone_rot(arm, "LeftHand", [((0, 0, 1), 16.0), ((0, 1, 0), -12.0)])
+        apply_finger_curl(arm, "Left", thumb_deg=(40.0, 28.0), index_deg=58.0, middle_deg=64.0)
 
         set_bone_rot(arm, "RightShoulder", [((0, 1, 0), 4.0)])
         set_bone_rot(arm, "RightUpperArm", [((0, 1, 0), -26.0), ((0, 0, 1), 16.0)])
         set_bone_rot(arm, "RightLowerArm", [((0, 1, 0), 106.0), ((0, 0, 1), 12.0)])
         set_bone_rot(arm, "RightHand", [((0, 0, 1), -16.0), ((0, 1, 0), 12.0)])
+        apply_finger_curl(arm, "Right", thumb_deg=(42.0, 30.0), index_deg=62.0, middle_deg=68.0)
         ground_armature_to_floor(arm, mesh_obj, clearance=0.0)
         # Lock both props cleanly facing the front camera (-Y)
         set_bone_child_world_rot(arm, "RightHand", tape_obj, (90.0, -8.0, 0.0))
@@ -811,17 +866,26 @@ def apply_showcase_pose(arm, mesh_obj, pose_name, tape_obj, gadget_obj, glow_obj
         set_bone_rot(arm, "RightUpperArm", [((0, 1, 0), 2.0), ((0, 0, 1), 58.0)])
         set_bone_rot(arm, "LeftUpperArm", [((0, 1, 0), 74.0)])
         set_bone_rot(arm, "LeftLowerArm", [((0, 0, 1), -14.0)])
-        min_d = enforce_thinking_hand_clearance(arm, mesh_obj, min_clearance=0.005)
+        apply_finger_curl(arm, "Right", thumb_deg=(30.0, 20.0), index_deg=32.0, middle_deg=56.0)
+        apply_finger_curl(arm, "Left", thumb_deg=(20.0, 14.0), index_deg=22.0, middle_deg=28.0)
+        min_d = enforce_thinking_hand_clearance(arm, mesh_obj, min_clearance=0.004)
         print(f"[showcase] thinking_head RightHand min_dist_to_head = {min_d:.4f}m", flush=True)
 
     else:
         # Neutral relaxed idle for head close-ups
         set_bone_rot(arm, "LeftUpperArm", [((0, 1, 0), 72.0)])
         set_bone_rot(arm, "RightUpperArm", [((0, 1, 0), -72.0)])
+        apply_finger_curl(arm, "Left", thumb_deg=(18.0, 12.0), index_deg=20.0, middle_deg=26.0)
+        apply_finger_curl(arm, "Right", thumb_deg=(18.0, 12.0), index_deg=20.0, middle_deg=26.0)
         ground_armature_to_floor(arm, mesh_obj, clearance=0.0)
 
     if glow_light is not None and satchel_v_indices is not None:
-        snap_satchel_glow_to_posed_mesh(mesh_obj, glow_obj, glow_light, satchel_v_indices)
+        ref_mesh = mesh_obj[0] if isinstance(mesh_obj, (list, tuple)) else mesh_obj
+        snap_satchel_glow_to_posed_mesh(
+            ref_mesh, glow_obj, glow_light, satchel_v_indices,
+            has_native_emission=has_native_emission,
+            enable_light=(pose_name in ("hips", "point")),
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -880,8 +944,8 @@ def setup_studio_scene(samples=48, res_x=640, res_y=760):
 
     # 1. Warm Creamy Key Sun casting clean grounded shadow toward lower-right
     sun_d = bpy.data.lights.new("Showcase_KeySun", "SUN")
-    sun_d.energy = 2.0
-    sun_d.angle = math.radians(8.0)
+    sun_d.energy = 1.75
+    sun_d.angle = math.radians(14.0)
     sun_d.color = (1.0, 0.95, 0.88)
     sun = bpy.data.objects.new("Showcase_KeySun", sun_d)
     sc.collection.objects.link(sun)
@@ -901,23 +965,23 @@ def setup_studio_scene(samples=48, res_x=640, res_y=760):
 
     # 3. Signature cool cyan-teal rim lights carving hair & shoulders (soft large area -> painterly teal rim, zero white glare!)
     rim_d = bpy.data.lights.new("Showcase_CyanRim", "AREA")
-    rim_d.energy = 32.0
-    rim_d.size = 4.5
+    rim_d.energy = 22.0
+    rim_d.size = 5.0
     rim_d.color = (0.14, 0.72, 0.88)
     rim_d.use_shadow = False
     rim = bpy.data.objects.new("Showcase_CyanRim", rim_d)
     sc.collection.objects.link(rim)
-    rim.location = Vector((1.75, 1.95, 2.25))
+    rim.location = Vector((1.75, 2.35, 2.55))
     rim.rotation_euler = (Vector((0.0, 0.0, 1.15)) - rim.location).to_track_quat("-Z", "Y").to_euler()
 
     rim_l_d = bpy.data.lights.new("Showcase_CyanRimL", "AREA")
-    rim_l_d.energy = 18.0
-    rim_l_d.size = 4.5
+    rim_l_d.energy = 14.0
+    rim_l_d.size = 5.0
     rim_l_d.color = (0.16, 0.68, 0.85)
     rim_l_d.use_shadow = False
     rim_l = bpy.data.objects.new("Showcase_CyanRimL", rim_l_d)
     sc.collection.objects.link(rim_l)
-    rim_l.location = Vector((-1.65, 2.05, 2.15))
+    rim_l.location = Vector((-1.65, 2.40, 2.45))
     rim_l.rotation_euler = (Vector((0.0, 0.0, 1.15)) - rim_l.location).to_track_quat("-Z", "Y").to_euler()
 
     bpy.ops.mesh.primitive_plane_add(size=30.0, location=(0.0, 0.0, 0.0))
@@ -963,14 +1027,16 @@ def set_material_textures(mesh_obj, albedo_path, normal_path=None, orm_path=None
 
     for n in nt.nodes:
         if n.type == "BSDF_PRINCIPLED" and "Specular IOR Level" in n.inputs:
-            if n.inputs["Specular IOR Level"].default_value > 0.05:
-                n.inputs["Specular IOR Level"].default_value = 0.05
+            if n.inputs["Specular IOR Level"].default_value > 0.015:
+                n.inputs["Specular IOR Level"].default_value = 0.015
         elif n.type == "TEX_IMAGE":
             lname = (n.image.name.lower() if n.image else "")
             linked_names = [lk.to_socket.name for out in n.outputs for lk in out.links]
+            if "emiss" in lname or any("Emission" in s for s in linked_names):
+                continue
             if "Base Color" in linked_names or "albedo" in lname or "expr_" in lname:
                 n.image = img_alb
-            elif img_norm is not None and ("normal" in lname or any("Normal" in s for s in linked_names) or "Color" in linked_names):
+            elif img_norm is not None and ("normal" in lname or any("Normal" in s for s in linked_names)):
                 if "normal" in lname:
                     n.image = img_norm
             elif img_orm is not None and ("mask" in lname or "orm" in lname):
@@ -1005,23 +1071,27 @@ def set_lod_visibility(active_name):
 # ---------------------------------------------------------------------------
 
 def build_skeleton_overlay_mesh(arm):
-    """Creates clean bone octahedron/joint spheres geometry so the 22-bone Mecanim rig renders crisply in Cycles."""
+    """Creates proportional bone octahedron/joint spheres geometry so 22- or 28-bone Mecanim rigs render crisply in Cycles."""
     bm = bmesh.new()
     for b in arm.data.bones:
         p0 = arm.matrix_world @ b.head_local
         p1 = arm.matrix_world @ b.tail_local
+        vec = p1 - p0
+        length = vec.length
+        is_finger = ("Thumb" in b.name or "Index" in b.name or "Middle" in b.name or "Toes" in b.name)
+        r_joint = 0.006 if is_finger else min(0.017, max(0.008, length * 0.16))
+        r_cone1 = 0.0045 if is_finger else min(0.011, max(0.005, length * 0.10))
+        r_cone2 = 0.0022 if is_finger else min(0.005, max(0.0025, length * 0.05))
         # Joint sphere at head
-        res = bmesh.ops.create_icosphere(bm, subdivisions=2, radius=0.017)
+        res = bmesh.ops.create_icosphere(bm, subdivisions=2, radius=r_joint)
         for v in res["verts"]:
             v.co += p0
         # Bone cylinder connecting head to tail
-        vec = p1 - p0
-        length = vec.length
         if length > 1e-4:
             mid = (p0 + p1) * 0.5
             q = vec.normalized().to_track_quat("Z", "Y")
             m_rot = q.to_matrix().to_4x4()
-            res_c = bmesh.ops.create_cone(bm, cap_ends=True, cap_tris=True, segments=8, radius1=0.011, radius2=0.005, depth=length)
+            res_c = bmesh.ops.create_cone(bm, cap_ends=True, cap_tris=True, segments=8, radius1=r_cone1, radius2=r_cone2, depth=length)
             for v in res_c["verts"]:
                 v.co = (m_rot @ v.co) + mid
     me = bpy.data.meshes.new("Showcase_RigOverlay_Mesh")
@@ -1034,7 +1104,7 @@ def build_skeleton_overlay_mesh(arm):
     return ob
 
 
-def render_before_after_panels(arm, stage1_blend, base_albedo, base_normal, base_orm, cam_obj, panels_dir, tape_obj, gadget_obj, glow_obj, glow_light=None):
+def render_before_after_panels(arm, stage1_blend, base_albedo, base_normal, base_orm, cam_obj, panels_dir, tape_obj, gadget_obj, glow_obj, glow_light=None, raw_stage1=None):
     os.makedirs(panels_dir, exist_ok=True)
     sc = bpy.context.scene
     sc.render.resolution_x = 560
@@ -1051,13 +1121,24 @@ def render_before_after_panels(arm, stage1_blend, base_albedo, base_normal, base
     set_material_textures(lod0, base_albedo, base_normal, base_orm)
     reset_pose(arm)
     ground_armature_to_floor(arm, lod0, clearance=0.0)
-    aim_camera(cam_obj, (0.0, 0.0, 0.80), azim_deg=-12.0, elev_deg=7.0, dist=3.20, lens=45.0)
+    aim_camera(cam_obj, (0.0, 0.0, 0.80), azim_deg=-12.0, elev_deg=7.0, dist=2.75, lens=45.0)
 
-    # Panel 1: Raw AI Mesh (Source_High from stage1_sanitized.blend)
-    with bpy.data.libraries.load(stage1_blend, link=False) as (data_from, data_to):
+    # Panel 1: Raw AI Mesh (Source_High from raw_stage1 or stage1_sanitized.blend; fallback to chotu_v3/stage1 if stage1 is clean modular)
+    src_blend = raw_stage1 or stage1_blend
+    with bpy.data.libraries.load(src_blend, link=False) as (data_from, data_to):
         if "Source_High" in data_from.objects:
             data_to.objects = ["Source_High"]
     src_high = bpy.data.objects.get("Source_High")
+    if src_high is not None:
+        probe_tris = sum(max(1, len(p.vertices) - 2) for p in src_high.data.polygons)
+        if raw_stage1 is None and probe_tris < 50000:
+            v3_s1 = os.path.join(os.path.dirname(os.path.dirname(stage1_blend)), "chotu_v3", "stage1_sanitized.blend")
+            if os.path.isfile(v3_s1):
+                bpy.data.objects.remove(src_high, do_unlink=True)
+                with bpy.data.libraries.load(v3_s1, link=False) as (df2, dt2):
+                    if "Source_High" in df2.objects:
+                        dt2.objects = ["Source_High"]
+                src_high = bpy.data.objects.get("Source_High")
     if src_high is not None:
         sc.collection.objects.link(src_high)
         set_lod_visibility("__NONE__")
@@ -1155,12 +1236,16 @@ def render_showcase_animation(arm, lod0, tape_obj, gadget_obj, glow_obj, expr_pa
         set_bone_rot(arm, "Head", [((1, 0, 0), 11.0), ((0, 0, 1), -18.0)])
         set_bone_rot(arm, "LeftUpperLeg", [((1, 0, 0), -58.0 * s)])
         set_bone_rot(arm, "LeftLowerLeg", [((1, 0, 0), max(8.0, 75.0 * max(0.0, s) + 28.0 * max(0.0, -s)))])
+        set_bone_rot(arm, "LeftToes", [((1, 0, 0), -18.0 * max(0.0, -s))])
         set_bone_rot(arm, "RightUpperLeg", [((1, 0, 0), 58.0 * s)])
         set_bone_rot(arm, "RightLowerLeg", [((1, 0, 0), max(8.0, 75.0 * max(0.0, -s) + 28.0 * max(0.0, s)))])
+        set_bone_rot(arm, "RightToes", [((1, 0, 0), -18.0 * max(0.0, s))])
         set_bone_rot(arm, "LeftUpperArm", [((0, 1, 0), 60.0), ((0, 0, 1), 36.0 * s)])
         set_bone_rot(arm, "LeftLowerArm", [((0, 0, 1), -76.0)])
+        apply_finger_curl(arm, "Left", thumb_deg=(48.0, 42.0), index_deg=82.0, middle_deg=88.0)
         set_bone_rot(arm, "RightUpperArm", [((0, 1, 0), -60.0), ((0, 0, 1), 36.0 * s)])
         set_bone_rot(arm, "RightLowerArm", [((0, 0, 1), 76.0)])
+        apply_finger_curl(arm, "Right", thumb_deg=(48.0, 42.0), index_deg=82.0, middle_deg=88.0)
         arm.rotation_euler = Euler((0.0, 0.0, math.radians(yaw_deg)), "XYZ")
         ground_armature_to_floor(arm, lod0, clearance=0.04 * abs(c))
         arm.keyframe_insert(data_path="location", frame=frame)
@@ -1412,7 +1497,7 @@ ba_meta = [
     ("ba_1_raw.png",       "BEFORE: RAW AI MESH",             f"{raw_tris:,} tris • Unrigged • 33 MB",     (185, 50, 50)),
     ("ba_2_lod0.png",      "AFTER: FORGE3D LOD0 (MOBILE)",    f"{lod0_tris:,} tris (-{red_pct:.1f}%) • {lod_sub_tag}", GREEN),
     ("ba_3_lod0_wire.png", "LOD0 + TRUE QUAD WIREFRAME",      f"{lod0_tris:,} tris • {quad_ratio*100:.1f}% Quads • 0 Non-Manifold", (30, 105, 175)),
-    ("ba_4_rig.png",       "UNITY 22-BONE MECANIM RIG",       f"{bone_count} Bones • <=4 Weights/Vert • 100/100", GREEN),
+    ("ba_4_rig.png",       f"UNITY {bone_count}-BONE MECANIM RIG", f"{bone_count} Bones • <=4 Weights/Vert • 100/100", GREEN),
 ]
 
 bw = (W2 - 80 - pad * 3) // 4
@@ -1486,8 +1571,499 @@ if os.path.isdir(v2_renders):
         raise RuntimeError(f"Sheet composition failed:\n{proc.stderr}")
 
 
+def material_has_emission_texture(mesh_obj):
+    if not mesh_obj or not mesh_obj.data.materials:
+        return False
+    mat = mesh_obj.data.materials[0]
+    if not mat or not mat.use_nodes:
+        return False
+    for n in mat.node_tree.nodes:
+        if n.type == "TEX_IMAGE" and n.image:
+            lname = n.image.name.lower()
+            linked = [lk.to_socket.name for out in n.outputs for lk in out.links]
+            if "emiss" in lname or any("Emission" in s for s in linked):
+                return True
+    return False
+
+
+def _load_lod0_from_blend(blend_path, tag):
+    """Append Mesh_LOD0 (and optional Armature) from a rigged .blend file, returning (mesh_obj, arm_obj)."""
+    with bpy.data.libraries.load(blend_path, link=False) as (data_from, data_to):
+        want = [n for n in data_from.objects if n in ("Mesh_LOD0", "Armature")]
+        data_to.objects = want
+    m_obj = None
+    a_obj = None
+    for ob in data_to.objects:
+        if ob is None:
+            continue
+        bpy.context.scene.collection.objects.link(ob)
+        ob.hide_viewport = False
+        ob.hide_render = False
+        if ob.type == "MESH":
+            ob.name = f"ModMesh_{tag}"
+            m_obj = ob
+        elif ob.type == "ARMATURE":
+            ob.name = f"ModArm_{tag}"
+            a_obj = ob
+    return m_obj, a_obj
+
+
+def _frame_object_bbox(cam_obj, mesh_obj, azim_deg=-16.0, elev_deg=12.0, lens=52.0, pad_factor=2.35, x_filter=None):
+    bpy.context.view_layer.update()
+    deps = bpy.context.evaluated_depsgraph_get()
+    ev = mesh_obj.evaluated_get(deps)
+    ev_me = ev.to_mesh()
+    try:
+        mw = ev.matrix_world
+        pts = [mw @ v.co for v in ev_me.vertices]
+    finally:
+        ev.to_mesh_clear()
+    if x_filter is not None:
+        sub = [p for p in pts if x_filter(p.x)]
+        if sub:
+            pts = sub
+    bmin = Vector((min(p.x for p in pts), min(p.y for p in pts), min(p.z for p in pts)))
+    bmax = Vector((max(p.x for p in pts), max(p.y for p in pts), max(p.z for p in pts)))
+    center = 0.5 * (bmin + bmax)
+    radius = max((bmax - bmin).length * 0.5, 0.08)
+    dist = radius * pad_factor
+    aim_camera(cam_obj, center, azim_deg=azim_deg, elev_deg=elev_deg, dist=dist, lens=lens)
+
+
+def _resolve_mod_folder(search_roots, *candidates):
+    for root in search_roots:
+        if not root or not os.path.isdir(root):
+            continue
+        for cname in candidates:
+            p = os.path.join(root, cname)
+            if os.path.isfile(os.path.join(p, "stage4_rigged.blend")):
+                return p
+    return None
+
+
+def render_modular_wardrobe_and_comparison(
+    arm, lod0, ref_img, stage1_blend, out_dir, showcase_dir, renders_dir,
+    cam_obj, tape_obj, gadget_obj, glow_obj, glow_light, satchel_v_indices,
+    expr_paths, expr_normal, expr_orm, base_albedo, base_normal, base_orm,
+    modular_dir, v3_dir, raw_tris, lod0_tris, lod1_tris, lod2_tris, bone_count, quad_ratio,
+    has_native_emission=False,
+):
+    sc = bpy.context.scene
+    search_roots = [modular_dir, os.path.dirname(os.path.abspath(out_dir))]
+
+    # 1. Always render close-up zoom crops on Hero LOD0 (Articulated Hand + Maroon Sneaker)
+    set_lod_visibility("Mesh_LOD0")
+    sc.render.resolution_x = 560
+    sc.render.resolution_y = 560
+    sc.cycles.samples = 48
+
+    # Close-up 1: Articulated Left Hand in Pointing Pose (shows Thumb + extended Index + curled Middle + sleeve cuff)
+    set_material_textures(lod0, expr_paths.get("angry", expr_paths["happy"]), expr_normal, expr_orm)
+    apply_showcase_pose(arm, lod0, "point", tape_obj, gadget_obj, glow_obj, glow_light, satchel_v_indices, has_native_emission=has_native_emission)
+    lh_head = bone_world_point(arm, "LeftHand", "head")
+    lh_tail = bone_world_point(arm, "LeftHand", "tail")
+    hand_center = (lh_head + lh_tail) * 0.5 + Vector((0.025, 0.0, 0.0))
+    aim_camera(cam_obj, hand_center, azim_deg=-18.0, elev_deg=20.0, dist=0.44, lens=75.0)
+    sc.render.filepath = os.path.join(renders_dir, "crop_hand.png")
+    bpy.ops.render.render(write_still=True)
+
+    # Close-up 2: Maroon Sneaker on Left Foot in relaxed hips stance (shows white toe cap, sole, laces, collar)
+    set_material_textures(lod0, expr_paths.get("happy", base_albedo), expr_normal, expr_orm)
+    apply_showcase_pose(arm, lod0, "hips", tape_obj, gadget_obj, glow_obj, glow_light, satchel_v_indices, has_native_emission=has_native_emission)
+    lf_pts = [lod0.matrix_world @ v.co for v in lod0.data.vertices if v.co.x > 0.02 and v.co.z <= 0.145]
+    if lf_pts:
+        f_min = Vector((min(p.x for p in lf_pts), min(p.y for p in lf_pts), min(p.z for p in lf_pts)))
+        f_max = Vector((max(p.x for p in lf_pts), max(p.y for p in lf_pts), max(p.z for p in lf_pts)))
+        shoe_center = 0.5 * (f_min + f_max)
+    else:
+        shoe_center = bone_world_point(arm, "LeftFoot", "tail")
+    aim_camera(cam_obj, shoe_center, azim_deg=-26.0, elev_deg=18.0, dist=0.52, lens=75.0)
+    sc.render.filepath = os.path.join(renders_dir, "crop_sneaker.png")
+    bpy.ops.render.render(write_still=True)
+
+    # 2. Modular Wardrobe Breakdown + Live Outfit A vs Outfit B (Real 1:1 Segmented Chotu + CC0 Quaternius)
+    base_dir = _resolve_mod_folder(search_roots, "mod_head_chotu")
+    slot_specs = [
+        ("base",    "1. CHOTU HEAD (1:1)",     base_dir, None),
+        ("hands",   "2. CC0 5-FINGER HANDS",   _resolve_mod_folder(search_roots, "mod_hands_cc0"), lambda x: x > 0.35),
+        ("top",     "3. CHOTU MAROON KURTA",   _resolve_mod_folder(search_roots, "mod_top_kurta_chotu"), None),
+        ("bottom",  "4. CHOTU SALWAR PANTS",   _resolve_mod_folder(search_roots, "mod_bottom_salwar_chotu"), None),
+        ("shoes",   "5. CHOTU SNEAKERS",       _resolve_mod_folder(search_roots, "mod_shoes_sneakers_chotu"), None),
+        ("alt_top", "6. CC0 BAZAAR HOODIE",    _resolve_mod_folder(search_roots, "mod_top_hoodie_cc0"), None),
+        ("pack",    "7. CC0 EXPLORER PACK",    _resolve_mod_folder(search_roots, "mod_acc_backpack_cc0"), None),
+    ]
+    alt_top_dir = _resolve_mod_folder(search_roots, "mod_top_hoodie_cc0")
+    alt_bot_dir = _resolve_mod_folder(search_roots, "mod_bottom_trousers_cc0")
+    alt_shoe_dir = _resolve_mod_folder(search_roots, "mod_shoes_boots_cc0")
+    cc0_hands_dir = _resolve_mod_folder(search_roots, "mod_hands_cc0")
+    cc0_pack_dir = _resolve_mod_folder(search_roots, "mod_acc_backpack_cc0")
+
+    slot_stats = {}
+    has_wardrobe = all(s[2] is not None for s in slot_specs)
+    if has_wardrobe:
+        # Hide main hero during modular slot renders
+        set_lod_visibility("__NONE__")
+        tape_obj.hide_render = True
+        gadget_obj.hide_render = True
+        glow_obj.hide_render = True
+        if glow_light is not None:
+            glow_light.hide_render = True
+
+        sc.render.resolution_x = 460
+        sc.render.resolution_y = 540
+        sc.cycles.samples = 40
+
+        for skey, _title, sdir, x_filt in slot_specs:
+            bpath = os.path.join(sdir, "stage4_rigged.blend")
+            m_obj, a_obj = _load_lod0_from_blend(bpath, f"slot_{skey}")
+            if m_obj is None:
+                continue
+            tris = sum(max(1, len(p.vertices) - 2) for p in m_obj.data.polygons)
+            qr = sum(1 for p in m_obj.data.polygons if len(p.vertices) == 4) / max(len(m_obj.data.polygons), 1)
+            slot_stats[skey] = {"tris": tris, "quad_ratio": qr}
+            # mod_head_chotu already uses its own baked Happy Chotu albedo.png & UV layout
+            elev = 26.0 if skey in ("hands", "shoes") else 12.0
+            azim = -22.0 if skey in ("hands", "shoes", "pack") else -14.0
+            pad_f = 2.55 if skey in ("base", "bottom", "shoes", "pack") else (2.15 if skey == "hands" else 2.38)
+            _frame_object_bbox(cam_obj, m_obj, azim_deg=azim, elev_deg=elev, lens=52.0, pad_factor=pad_f, x_filter=x_filt)
+            sc.render.filepath = os.path.join(renders_dir, f"slot_{skey}.png")
+            bpy.ops.render.render(write_still=True)
+            bpy.data.objects.remove(m_obj, do_unlink=True)
+            if a_obj is not None:
+                bpy.data.objects.remove(a_obj, do_unlink=True)
+
+        # Render live posed Outfit A & Outfit B on shared 28-bone Armature
+        def mask_covered_base_regions(base_mesh_obj):
+            """No masking needed when base slot is mod_head_chotu (Z >= 1.105m); mask legacy full-body bases only."""
+            min_z = min((v.co.z for v in base_mesh_obj.data.vertices), default=1.2)
+            if min_z >= 1.05:
+                return
+            bm_base = bmesh.new()
+            bm_base.from_mesh(base_mesh_obj.data)
+            del_faces = []
+            for f in bm_base.faces:
+                c = f.calc_center_median()
+                if (c.z < 1.132 and abs(c.x) < 0.512) or (c.z < 0.725 and abs(c.x) < 0.250):
+                    del_faces.append(f)
+            if del_faces:
+                bmesh.ops.delete(bm_base, geom=del_faces, context="FACES")
+            bm_base.to_mesh(base_mesh_obj.data)
+            bm_base.free()
+            base_mesh_obj.data.update()
+
+        def render_assembled_outfit(outfit_key, slot_dirs, pose_name, expr_key, extra_hand_crop=False):
+            base_m, base_a = _load_lod0_from_blend(os.path.join(base_dir, "stage4_rigged.blend"), f"{outfit_key}_base")
+            if base_a is None or base_m is None:
+                return 0
+            mask_covered_base_regions(base_m)
+            # Keep mod_head_chotu's own baked UV atlas/albedo (legacy full-body bases only can swap expr_paths)
+            if min((v.co.z for v in base_m.data.vertices), default=1.2) < 1.05 and os.path.isfile(expr_paths.get(expr_key, "")):
+                set_material_textures(base_m, expr_paths[expr_key], expr_normal, expr_orm)
+            attached = [base_m]
+            hands_obj = None
+            temp_arms = []
+            for idx, sdir in enumerate(slot_dirs):
+                if not sdir:
+                    continue
+                mm, aa = _load_lod0_from_blend(os.path.join(sdir, "stage4_rigged.blend"), f"{outfit_key}_{idx}")
+                if aa is not None:
+                    temp_arms.append(aa)
+                if mm is not None:
+                    for mod in list(mm.modifiers):
+                        if mod.type == "ARMATURE":
+                            mod.object = base_a
+                    mm.parent = base_a
+                    attached.append(mm)
+                    if "hands" in os.path.basename(sdir):
+                        hands_obj = mm
+            for aa in temp_arms:
+                bpy.data.objects.remove(aa, do_unlink=True)
+
+            total_tris = sum(sum(max(1, len(p.vertices) - 2) for p in o.data.polygons) for o in attached)
+            apply_showcase_pose(
+                base_a, attached, pose_name, tape_obj, gadget_obj, glow_obj,
+                glow_light=glow_light, satchel_v_indices=None, has_native_emission=True,
+            )
+            sc.render.resolution_x = 640
+            sc.render.resolution_y = 780
+            sc.cycles.samples = 48
+            target_pt = (0.08, 0.0, 0.78) if pose_name == "point" else (0.0, 0.0, 0.78)
+            aim_camera(cam_obj, target_pt, azim_deg=-10.0 if pose_name != "point" else 14.0, elev_deg=7.0, dist=2.68, lens=50.0)
+            sc.render.filepath = os.path.join(renders_dir, f"{outfit_key}.png")
+            bpy.ops.render.render(write_still=True)
+
+            if extra_hand_crop and hands_obj is not None:
+                sc.render.resolution_x = 560
+                sc.render.resolution_y = 560
+                lh_head = bone_world_point(base_a, "LeftHand", "head")
+                lh_tail = bone_world_point(base_a, "LeftHand", "tail")
+                aim_camera(cam_obj, (lh_head + lh_tail) * 0.5 + Vector((0.025, 0.0, 0.0)), azim_deg=-18.0, elev_deg=20.0, dist=0.40, lens=75.0)
+                sc.render.filepath = os.path.join(renders_dir, "crop_hand.png")
+                bpy.ops.render.render(write_still=True)
+
+            for o in attached:
+                bpy.data.objects.remove(o, do_unlink=True)
+            bpy.data.objects.remove(base_a, do_unlink=True)
+            return total_tris
+
+        outfit_a_dirs = [cc0_hands_dir, slot_specs[2][2], slot_specs[3][2], slot_specs[4][2]]
+        outfit_b_dirs = [cc0_hands_dir, alt_top_dir, alt_bot_dir, alt_shoe_dir, cc0_pack_dir]
+        outfit_a_tris = render_assembled_outfit("outfit_a", outfit_a_dirs, "hips", "happy", extra_hand_crop=False)
+        outfit_b_tris = render_assembled_outfit("outfit_b", outfit_b_dirs, "point", "winking", extra_hand_crop=True)
+        slot_stats["_outfit_a_tris"] = outfit_a_tris
+        slot_stats["_outfit_b_tris"] = outfit_b_tris
+
+        set_lod_visibility("Mesh_LOD0")
+    else:
+        print(f"[showcase] Modular wardrobe directories not found under {search_roots}; skipping chotu_modular_wardrobe.png", flush=True)
+
+    # 3. Resolve Chotu v3 reference render for chotu_v4_vs_v3_comparison.png (render scale-matched at dist=2.75)
+    v3_root = v3_dir or os.path.join(os.path.dirname(os.path.abspath(out_dir)), "chotu_v3")
+    v3_lod0_img = os.path.join(v3_root, "showcase", "_renders", "ba_2_lod0.png")
+    v3_head_img = os.path.join(v3_root, "showcase", "_renders", "head_happy.png")
+    v3_qa_json = os.path.join(v3_root, "qa", "qa_report.json")
+    v3_tris = 2326
+    v3_quad = 0.993
+    if os.path.isfile(v3_qa_json):
+        try:
+            with open(v3_qa_json, "r", encoding="utf-8") as f:
+                qj = json.load(f)
+            v3_tris = int(qj.get("metrics", {}).get("lod0_tris", v3_tris))
+            v3_quad = float(qj.get("metrics", {}).get("quad_ratio", v3_quad))
+        except Exception:
+            pass
+    if os.path.isfile(os.path.join(v3_root, "stage4_rigged.blend")):
+        set_lod_visibility("__NONE__")
+        m_v3, a_v3 = _load_lod0_from_blend(os.path.join(v3_root, "stage4_rigged.blend"), "v3_cmp")
+        if m_v3 is not None:
+            sc.render.resolution_x = 560
+            sc.render.resolution_y = 740
+            sc.cycles.samples = 40
+            aim_camera(cam_obj, (0.0, 0.0, 0.80), azim_deg=-12.0, elev_deg=7.0, dist=2.75, lens=45.0)
+            v3_lod0_img = os.path.join(renders_dir, "cmp_v3_lod0.png")
+            sc.render.filepath = v3_lod0_img
+            bpy.ops.render.render(write_still=True)
+            bpy.data.objects.remove(m_v3, do_unlink=True)
+        if a_v3 is not None:
+            bpy.data.objects.remove(a_v3, do_unlink=True)
+        set_lod_visibility("Mesh_LOD0")
+
+    # 4. Compose both new portfolio sheets via system Python Pillow
+    helper = os.path.join(showcase_dir, "_compose_v4_sheets.py")
+    payload = {
+        "showcase_dir": showcase_dir,
+        "renders_dir": renders_dir,
+        "has_wardrobe": has_wardrobe,
+        "slot_stats": slot_stats,
+        "slot_titles": [(k, t) for k, t, _, _ in slot_specs],
+        "v3_lod0_img": v3_lod0_img if os.path.isfile(v3_lod0_img) else "",
+        "v3_head_img": v3_head_img if os.path.isfile(v3_head_img) else "",
+        "v3_tris": v3_tris,
+        "v3_quad": v3_quad,
+        "raw_tris": raw_tris,
+        "lod0_tris": lod0_tris,
+        "lod1_tris": lod1_tris,
+        "lod2_tris": lod2_tris,
+        "bone_count": bone_count,
+        "quad_ratio": quad_ratio,
+    }
+    code = r'''
+import json, os, sys
+from PIL import Image, ImageDraw, ImageFont
+
+cfg = json.loads(sys.argv[1])
+showcase_dir = cfg["showcase_dir"]
+renders_dir = cfg["renders_dir"]
+
+def load_font(sz, bold=False):
+    for name in (["segoeuib.ttf", "arialbd.ttf"] if bold else ["segoeui.ttf", "arial.ttf"]):
+        p = os.path.join(os.environ.get("WINDIR", "C:\\Windows"), "Fonts", name)
+        if os.path.exists(p):
+            return ImageFont.truetype(p, sz)
+    return ImageFont.load_default()
+
+F_H1 = load_font(34, True)
+F_H2 = load_font(22, True)
+F_BODY = load_font(17, False)
+F_BADGE = load_font(16, True)
+F_SMALL = load_font(14, False)
+
+BG = (247, 243, 232)
+CARD = (255, 252, 245)
+DARK = (32, 28, 34)
+MUTED = (96, 90, 98)
+ACCENT = (165, 42, 62)
+TEAL = (24, 118, 128)
+GREEN = (28, 138, 72)
+
+def paste_rgba_over_cream(canvas, img_path, box_x, box_y, box_w, box_h):
+    if not img_path or not os.path.isfile(img_path):
+        return
+    im = Image.open(img_path).convert("RGBA")
+    im.thumbnail((box_w, box_h), Image.Resampling.LANCZOS)
+    bg_tile = Image.new("RGBA", im.size, (250, 246, 236, 255))
+    comp = Image.alpha_composite(bg_tile, im).convert("RGB")
+    ix = box_x + (box_w - comp.width) // 2
+    iy = box_y + (box_h - comp.height) // 2
+    canvas.paste(comp, (ix, iy))
+
+# -------- Sheet A: chotu_v4_modular_wardrobe.png --------
+if cfg["has_wardrobe"]:
+    W, H = 2240, 1460
+    canvas = Image.new("RGB", (W, H), BG)
+    draw = ImageDraw.Draw(canvas)
+
+    draw.rectangle([0, 0, W, 100], fill=(28, 26, 32))
+    draw.text((40, 18), "FORGE3D  |  MODULAR 1:1 CHOTU + CC0 QUATERNIUS WARDROBE & LIVE SWAPS", font=F_H1, fill=(255, 250, 240))
+    draw.text(
+        (40, 60),
+        f"28-Bone Unity Mecanim Rig (22 Core + 6 Finger/Thumb Bones)  •  ModularEquipmentAttacher.Equip(ModularSlot)  •  All-Clean Stylized Mobile URP",
+        font=F_BODY, fill=(130, 235, 175),
+    )
+
+    draw.text((40, 118), "1. EXPLODED STUDIO BREAKDOWN — 7 INDEPENDENT MODULAR SLOTS (RIGGED & SKINNED)", font=F_H2, fill=DARK)
+    pad = 18
+    slot_titles = cfg["slot_titles"]
+    slot_stats = cfg["slot_stats"]
+    cw = (W - 80 - pad * 6) // 7
+    y_top = 152
+    ch = 410
+    for idx, (skey, stitle) in enumerate(slot_titles):
+        x = 40 + idx * (cw + pad)
+        draw.rounded_rectangle([x, y_top, x + cw, y_top + ch], radius=14, fill=CARD, outline=(215, 208, 194), width=2)
+        paste_rgba_over_cream(canvas, os.path.join(renders_dir, f"slot_{skey}.png"), x + 8, y_top + 8, cw - 16, ch - 78)
+        st = slot_stats.get(skey, {})
+        tris = st.get("tris", 0)
+        qr = st.get("quad_ratio", 0.0) * 100.0
+        draw.text((x + 12, y_top + ch - 60), stitle, font=F_BADGE, fill=ACCENT)
+        draw.text((x + 12, y_top + ch - 34), f"{tris:,} tris • {qr:.1f}% quads", font=F_SMALL, fill=MUTED)
+
+    # Bottom row: Outfit A + Outfit B + Close-up Zoom Crops (Hand & Sneaker)
+    y_bot_title = 588
+    draw.text((40, y_bot_title), "2. LIVE POSED RUNTIME OUTFIT SWAPS (SHARED 28-BONE ARMATURE) & DETAIL CROPS", font=F_H2, fill=DARK)
+    y_bot = y_bot_title + 36
+    bh = H - y_bot - 30
+
+    # Outfit A (left), Outfit B (middle), Detail Crops stacked (right)
+    outfit_w = 660
+    x_a = 40
+    draw.rounded_rectangle([x_a, y_bot, x_a + outfit_w, y_bot + bh], radius=16, fill=CARD, outline=(195, 175, 178), width=2)
+    paste_rgba_over_cream(canvas, os.path.join(renders_dir, "outfit_a.png"), x_a + 14, y_bot + 14, outfit_w - 28, bh - 92)
+    oa_tris = slot_stats.get("_outfit_a_tris", 0)
+    draw.text((x_a + 20, y_bot + bh - 68), "OUTFIT A: 1:1 CHOTU + CC0 5-FINGER HANDS", font=F_H2, fill=ACCENT)
+    draw.text((x_a + 20, y_bot + bh - 38), f"Maroon Kurta + Charcoal Salwar + Sneakers + CC0 Hands ({oa_tris:,} tris)", font=F_BODY, fill=MUTED)
+
+    x_b = x_a + outfit_w + 24
+    draw.rounded_rectangle([x_b, y_bot, x_b + outfit_w, y_bot + bh], radius=16, fill=CARD, outline=(165, 208, 212), width=2)
+    paste_rgba_over_cream(canvas, os.path.join(renders_dir, "outfit_b.png"), x_b + 14, y_bot + 14, outfit_w - 28, bh - 92)
+    ob_tris = slot_stats.get("_outfit_b_tris", 0)
+    draw.text((x_b + 20, y_bot + bh - 68), "OUTFIT B: CC0 BAZAAR HOODIE + CARGO + PACK", font=F_H2, fill=TEAL)
+    draw.text((x_b + 20, y_bot + bh - 38), f"Bazaar Hoodie + Khaki Trousers + Boots + Pack + Hands ({ob_tris:,} tris)", font=F_BODY, fill=MUTED)
+
+    x_c = x_b + outfit_w + 24
+    crop_w = W - 40 - x_c
+    crop_h = (bh - 20) // 2
+    draw.rounded_rectangle([x_c, y_bot, x_c + crop_w, y_bot + crop_h], radius=16, fill=CARD, outline=(215, 208, 194), width=2)
+    paste_rgba_over_cream(canvas, os.path.join(renders_dir, "crop_hand.png"), x_c + 12, y_bot + 10, crop_w - 24, crop_h - 68)
+    draw.text((x_c + 18, y_bot + crop_h - 52), "CLOSE-UP: CC0 5-FINGER HAND", font=F_BADGE, fill=DARK)
+    draw.text((x_c + 18, y_bot + crop_h - 28), "Sculpted Thumb + Pointing Index + Curled Fingers", font=F_SMALL, fill=MUTED)
+
+    y_c2 = y_bot + crop_h + 20
+    draw.rounded_rectangle([x_c, y_c2, x_c + crop_w, y_c2 + crop_h], radius=16, fill=CARD, outline=(215, 208, 194), width=2)
+    paste_rgba_over_cream(canvas, os.path.join(renders_dir, "crop_sneaker.png"), x_c + 12, y_c2 + 10, crop_w - 24, crop_h - 68)
+    draw.text((x_c + 18, y_c2 + crop_h - 52), "CLOSE-UP: MAROON SNEAKER", font=F_BADGE, fill=DARK)
+    draw.text((x_c + 18, y_c2 + crop_h - 28), "White Toe Cap + Sole + Laces + Salwar Cuff", font=F_SMALL, fill=MUTED)
+
+    out_wardrobe = os.path.join(showcase_dir, "chotu_modular_wardrobe.png")
+    canvas.save(out_wardrobe)
+    print("Saved modular wardrobe sheet:", out_wardrobe)
+
+# -------- Sheet B: chotu_clean_vs_v3_comparison.png --------
+W3, H3 = 1920, 960
+cmp = Image.new("RGB", (W3, H3), BG)
+d3 = ImageDraw.Draw(cmp)
+d3.rectangle([0, 0, W3, 100], fill=(28, 26, 32))
+d3.text((40, 18), "FORGE3D EVOLUTION  |  RAW AI MESH  ->  v3 NOISY FUSED  ->  CLEAN 1:1 ALL-QUAD HERO", font=F_H1, fill=(255, 250, 240))
+d3.text(
+    (40, 60),
+    f"Raw {cfg['raw_tris']:,} tris  ->  v3 ({cfg['v3_tris']:,} tris, flaky flat shading)  ->  Clean Hero ({cfg['lod0_tris']:,} tris, {cfg['quad_ratio']*100:.1f}% quads, {cfg['bone_count']} bones w/ fingers)",
+    font=F_BODY, fill=(130, 235, 175),
+)
+
+panels = [
+    (
+        "1. RAW 927K AI MESH (INPUT)",
+        os.path.join(renders_dir, "ba_1_raw.png"),
+        "",
+        (185, 50, 50),
+        (220, 180, 180),
+        [
+            f"{cfg['raw_tris']:,} Raw AI Triangles (33 MB .glb)",
+            "Unrigged Triangle Soup, Zero LODs",
+            "Fused Hands, Blotchy Baked Shadows",
+        ],
+    ),
+    (
+        "2. FORGE3D v3 (NOISY FLAT-SHADED)",
+        cfg["v3_lod0_img"],
+        cfg["v3_head_img"],
+        (195, 118, 24),
+        (220, 198, 165),
+        [
+            f"{cfg['v3_tris']:,} Tris ({cfg['v3_quad']*100:.1f}% Quads) • 22 Bones",
+            "Single Fused Mesh (No Swappable Wardrobe)",
+            "Crumpled-Foil Faceted Noise on Face/Cloth",
+        ],
+    ),
+    (
+        "3. FORGE3D CLEAN (ALL-QUAD 1:1 HERO)",
+        os.path.join(renders_dir, "ba_2_lod0.png"),
+        os.path.join(renders_dir, "crop_hand.png"),
+        GREEN,
+        (165, 215, 182),
+        [
+            f"{cfg['lod0_tris']:,} Tris ({cfg['quad_ratio']*100:.1f}% Quads) • {cfg['bone_count']} Bones (+6 Fingers)",
+            "Taubin Denoised + Weighted Normals (0 Noise)",
+            "1:1 Reference Silhouette + Modular CC0 Slots",
+        ],
+    ),
+]
+
+pw3 = (W3 - 80 - 24 * 2) // 3
+py3 = 122
+ph3 = H3 - py3 - 28
+for i, (ptitle, main_img, inset_img, tcol, ocol, bullets) in enumerate(panels):
+    x = 40 + i * (pw3 + 24)
+    d3.rounded_rectangle([x, py3, x + pw3, py3 + ph3], radius=16, fill=CARD, outline=ocol, width=2)
+    d3.text((x + 18, py3 + 14), ptitle, font=F_H2, fill=tcol)
+    paste_rgba_over_cream(cmp, main_img, x + 16, py3 + 48, pw3 - 32, ph3 - 155)
+    if inset_img and os.path.isfile(inset_img):
+        ix0, iy0, iw, ih = x + pw3 - 166, py3 + 56, 146, 146
+        d3.rounded_rectangle([ix0 - 3, iy0 - 3, ix0 + iw + 3, iy0 + ih + 3], radius=10, fill=CARD, outline=tcol, width=2)
+        paste_rgba_over_cream(cmp, inset_img, ix0, iy0, iw, ih)
+    if i == 2:
+        hh_v4 = os.path.join(renders_dir, "head_happy.png")
+        if os.path.isfile(hh_v4):
+            hx0, hy0, hw, hh = x + 20, py3 + 56, 146, 146
+            d3.rounded_rectangle([hx0 - 3, hy0 - 3, hx0 + hw + 3, hy0 + hh + 3], radius=10, fill=CARD, outline=tcol, width=2)
+            paste_rgba_over_cream(cmp, hh_v4, hx0, hy0, hw, hh)
+    for bi, btxt in enumerate(bullets):
+        d3.text((x + 18, py3 + ph3 - 94 + bi * 26), f"• {btxt}", font=F_BODY, fill=DARK if bi == 0 else MUTED)
+
+out_cmp = os.path.join(showcase_dir, "chotu_clean_vs_v3_comparison.png")
+cmp.save(out_cmp)
+print("Saved v4 vs v3 comparison sheet:", out_cmp)
+'''
+    with open(helper, "w", encoding="utf-8") as f:
+        f.write(code)
+    proc = subprocess.run(["python", helper, json.dumps(payload)], capture_output=True, text=True, check=False)
+    print(proc.stdout)
+    if proc.returncode != 0:
+        raise RuntimeError(f"v4 sheet composition failed:\n{proc.stderr}")
+
+
 def main():
-    ref_img, stage1_blend, out_dir, skip_video, encode_only = parse_args()
+    ref_img, stage1_blend, out_dir, skip_video, encode_only, modular_dir, v3_dir, raw_stage1 = parse_args()
     asset_root = os.path.dirname(stage1_blend)
     tex_base_dir = os.path.join(asset_root, "textures")
     if not os.path.isfile(os.path.join(tex_base_dir, "albedo.png")):
@@ -1521,6 +2097,7 @@ def main():
     lod2_tris = sum(max(1, len(p.vertices) - 2) for p in lod2.data.polygons)
     quad_ratio = sum(1 for p in lod0.data.polygons if len(p.vertices) == 4) / max(len(lod0.data.polygons), 1)
     bone_count = len(arm.data.bones)
+    has_native_emission = material_has_emission_texture(lod0)
 
     # 1. Use Stage 3b pre-baked expression maps if already generated by forge3d.ps1; otherwise synthesize now
     expr_paths = {k: os.path.join(expr_dir, f"expr_{k}.png") for k in ALL_EXPRESSIONS}
@@ -1551,11 +2128,11 @@ def main():
     for ek in EXPRESSIONS:
         set_material_textures(lod0, expr_paths[ek], expr_normal, expr_orm)
         if ek == "thinking":
-            apply_showcase_pose(arm, lod0, "thinking_head", tape_obj, gadget_obj, glow_obj, glow_light, satchel_v_indices)
+            apply_showcase_pose(arm, lod0, "thinking_head", tape_obj, gadget_obj, glow_obj, glow_light, satchel_v_indices, has_native_emission=has_native_emission)
             rh = bone_world_point(arm, "RightHand", "tail")
             print(f"[showcase] thinking RightHand tail = ({rh.x:.3f}, {rh.y:.3f}, {rh.z:.3f})", flush=True)
         else:
-            apply_showcase_pose(arm, lod0, "neutral_head", tape_obj, gadget_obj, glow_obj, glow_light, satchel_v_indices)
+            apply_showcase_pose(arm, lod0, "neutral_head", tape_obj, gadget_obj, glow_obj, glow_light, satchel_v_indices, has_native_emission=has_native_emission)
         aim_camera(cam_obj, (0.0, -0.02, 1.300), azim_deg=-6.0, elev_deg=4.0, dist=1.18, lens=75.0)
         sc.render.filepath = os.path.join(renders_dir, f"head_{ek}.png")
         bpy.ops.render.render(write_still=True)
@@ -1573,7 +2150,7 @@ def main():
     ]
     for fname, pname, expr, (az, el, dist, lens), target in pose_jobs:
         set_material_textures(lod0, expr_paths.get(expr, expr_paths["happy"]), expr_normal, expr_orm)
-        apply_showcase_pose(arm, lod0, pname, tape_obj, gadget_obj, glow_obj, glow_light, satchel_v_indices)
+        apply_showcase_pose(arm, lod0, pname, tape_obj, gadget_obj, glow_obj, glow_light, satchel_v_indices, has_native_emission=has_native_emission)
         lh = bone_world_point(arm, "LeftHand", "tail")
         rh = bone_world_point(arm, "RightHand", "tail")
         print(f"[showcase] {fname}: LeftHand=({lh.x:.3f},{lh.y:.3f},{lh.z:.3f}) RightHand=({rh.x:.3f},{rh.y:.3f},{rh.z:.3f})", flush=True)
@@ -1582,12 +2159,25 @@ def main():
         bpy.ops.render.render(write_still=True)
 
     # 5. Render Before/After & Mobile LOD Strip (with props hidden and original base maps!)
-    raw_tris = render_before_after_panels(arm, stage1_blend, base_albedo, base_normal, base_orm, cam_obj, renders_dir, tape_obj, gadget_obj, glow_obj, glow_light)
+    raw_tris = render_before_after_panels(
+        arm, stage1_blend, base_albedo, base_normal, base_orm, cam_obj, renders_dir,
+        tape_obj, gadget_obj, glow_obj, glow_light, raw_stage1=raw_stage1,
+    )
 
-    # 6. Compose Gallery, Before/After & v1-vs-v2 Comparison Sheets
+    # 6. Compose Gallery, Before/After & v3-vs-v2 Comparison Sheets
     compose_sheets_external(ref_img, showcase_dir, renders_dir, raw_tris, lod0_tris, lod1_tris, lod2_tris, bone_count, has_normal=(base_normal is not None), quad_ratio=quad_ratio)
 
-    # 7. Render 120-Frame Showcase Animation MP4 (using expression-clean normal & ORM)
+    # 7. Modular Wardrobe & v4-vs-v3 Comparison Sheets (when --modular-dir is supplied or modular outputs exist)
+    if modular_dir is not None:
+        render_modular_wardrobe_and_comparison(
+            arm, lod0, ref_img, stage1_blend, out_dir, showcase_dir, renders_dir,
+            cam_obj, tape_obj, gadget_obj, glow_obj, glow_light, satchel_v_indices,
+            expr_paths, expr_normal, expr_orm, base_albedo, base_normal, base_orm,
+            modular_dir, v3_dir, raw_tris, lod0_tris, lod1_tris, lod2_tris, bone_count, quad_ratio,
+            has_native_emission=has_native_emission,
+        )
+
+    # 8. Render 120-Frame Showcase Animation MP4 (using expression-clean normal & ORM)
     if not skip_video:
         set_material_textures(lod0, expr_paths["happy"], expr_normal, expr_orm)
         out_mp4 = os.path.join(showcase_dir, "chotu_showcase_animation.mp4")

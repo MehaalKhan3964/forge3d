@@ -8,7 +8,10 @@
     "clothes": "clothes",
     "equipment": "clothes",
     "creature": "creature",
-    "prop": "prop"
+    "animal": "creature",
+    "prop": "prop",
+    "vehicle": "vehicle",
+    "weapon": "weapon"
   },
   "profiles": {
     "hero": {
@@ -45,7 +48,15 @@
       "max_bones": 28,
       "stylized_max_bones": 28,
       "head_texel_boost": 1.0,
-      "default_height_m": 0.0
+      "default_height_m": 0.0,
+      "slot_budgets": {
+        "hair":      {"lod0_max_tris": 900,  "lod1_max_tris": 500, "lod2_max_tris": 260},
+        "hands":     {"lod0_max_tris": 900,  "lod1_max_tris": 520, "lod2_max_tris": 280},
+        "top":       {"lod0_max_tris": 1800, "lod1_max_tris": 950, "lod2_max_tris": 480},
+        "bottom":    {"lod0_max_tris": 1400, "lod1_max_tris": 750, "lod2_max_tris": 380},
+        "shoes":     {"lod0_max_tris": 1200, "lod1_max_tris": 650, "lod2_max_tris": 340},
+        "accessory": {"lod0_max_tris": 1000, "lod1_max_tris": 520, "lod2_max_tris": 280}
+      }
     },
     "creature": {
       "lod0_max_tris": 4000,
@@ -69,6 +80,32 @@
       "max_bones": 16,
       "stylized_max_bones": 8,
       "collider_max_tris": 128,
+      "head_texel_boost": 1.0,
+      "default_height_m": 0.0
+    },
+    "vehicle": {
+      "lod0_max_tris": 4500,
+      "faceted_lod0_tris": 2400,
+      "stylized_quad_lod0_tris": 4000,
+      "lod1_max_tris": 2200,
+      "lod2_max_tris": 900,
+      "texture_size": 1024,
+      "max_bones": 16,
+      "stylized_max_bones": 8,
+      "collider_max_tris": 128,
+      "head_texel_boost": 1.0,
+      "default_height_m": 0.0
+    },
+    "weapon": {
+      "lod0_max_tris": 2000,
+      "faceted_lod0_tris": 1200,
+      "stylized_quad_lod0_tris": 1800,
+      "lod1_max_tris": 1000,
+      "lod2_max_tris": 450,
+      "texture_size": 1024,
+      "max_bones": 4,
+      "stylized_max_bones": 4,
+      "collider_max_tris": 64,
       "head_texel_boost": 1.0,
       "default_height_m": 0.0
     }
@@ -97,7 +134,19 @@
     "max_bones_stylized": 28,
     "surface_p95_max_ratio": 0.015,
     "silhouette_iou_min": 0.94,
-    "color_delta_max_u8": 18
+    "color_delta_max_u8": 18,
+    "turntable_iou_mean_min": 0.85,
+    "turntable_iou_min": 0.80,
+    "closeup_iou_min": 0.82,
+    "turntable_ssim_mean_min": 0.72,
+    "closeup_ssim_min": 0.42,
+    "closeup_perceptual_dist_max": 0.24,
+    "perceptual_dist_max": 0.28,
+    "closeup_feature_recall_min": 0.55,
+    "closeup_feature_energy_min": 0.45,
+    "silhouette_missing_blob_max": 0.012,
+    "silhouette_extra_blob_max": 0.025,
+    "surface_3d_miss_dist_ratio": 0.025
   },
   "pipeline": {
     "voxel_size_fraction": 0.004,
@@ -112,6 +161,14 @@
     "autoremesher_sharp_deg_prop": 60.0,
     "weighted_normal_sharp_deg_char": 42.0,
     "weighted_normal_sharp_deg_prop": 38.0,
-    "weighted_normal_weight": 50
+    "weighted_normal_weight": 50,
+    "taubin_iters": 6,
+    "taubin_lam": 0.45,
+    "taubin_mu": -0.47,
+    "taubin_protect_sharp_deg": 42.0,
+    "default_sharp_angle_deg": 38.0,
+    "symmetry_p90_threshold": 0.015,
+    "delight_strength": 0.65,
+    "modular_slots_config": "config/modular_slots.json"
   }
 }

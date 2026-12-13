@@ -17,7 +17,7 @@ FORBIDDEN_PATTERNS = [
     (re.compile(r"herpy" + r"berpy", re.IGNORECASE), "personal account string"),
 ]
 
-REQUIRED_PROFILES = ("hero", "npc", "clothes", "creature", "prop")
+REQUIRED_PROFILES = ("hero", "npc", "clothes", "creature", "prop", "vehicle", "weapon")
 
 REQUIRED_CS = (
     "unity_package/Editor/Forge3DMobileImporter.cs",
@@ -28,26 +28,29 @@ REQUIRED_CS = (
 REQUIRED_DOCS = (
     "README.md",
     "LICENSE",
+    "requirements.txt",
+    "docs/PROFILES_AND_CLI.md",
     "docs/QUAD_PROPS_AND_STYLIZED_MOBILE_GUIDE.md",
     "docs/SOTA_RESEARCH.md",
     "docs/WORKFLOW_AND_INPUT_RULES.md",
     "docs/INTERVIEW_PREP.md",
+    "docs/examples/phase3_benchmarks.json",
 )
 
-REQUIRED_MEDIA = (
-    "docs/media/env_diorama_with_chotu.png",
-    "docs/media/env_showcase_sheet.png",
-    "docs/media/chotu_before_after_lods.png",
-    "docs/media/chotu_showcase_sheet.png",
-    "docs/media/chotu_v3_vs_v2_comparison.png",
-    "docs/media/chotu_v3_strict_judge.png",
-    "docs/media/prop_chai_cart_stall_strict_judge.png",
+REQUIRED_MEDIA: tuple[str, ...] = (
+    "docs/examples/forge3d_before_after.gif",
+    "docs/examples/phase3_5models_grid.png",
 )
 
 
 def check_python_syntax() -> list[str]:
     errors: list[str] = []
-    py_files = sorted(list((ROOT / "scripts").glob("*.py")) + list((ROOT / "tests").glob("*.py")))
+    root_scripts = [ROOT / name for name in ("forge3d.py", "demo.py") if (ROOT / name).is_file()]
+    py_files = sorted(
+        root_scripts
+        + list((ROOT / "scripts").glob("*.py"))
+        + list((ROOT / "tests").glob("*.py"))
+    )
     if not py_files:
         return ["No Python scripts found under scripts/"]
     for p in py_files:
@@ -147,12 +150,89 @@ def check_docs_media_and_hygiene() -> list[str]:
     return errors
 
 
+def check_honest_qa_metrics() -> list[str]:
+    errors: list[str] = []
+    try:
+        import numpy as np
+        sys.path.insert(0, str(ROOT / "scripts"))
+        from honest_qa_metrics import (
+            compute_closeup_feature_retention,
+            compute_foreground_ssim,
+            compute_honest_score,
+            compute_perceptual_distance,
+            compute_silhouette_metrics,
+        )
+    except Exception as exc:
+        return [f"Failed to import honest_qa_metrics: {exc}"]
+
+    # Synthetic 160x160 circular face render with high-contrast eyes and mouth
+    h, w = 160, 160
+    yy, xx = np.mgrid[0:h, 0:w]
+    face_mask = ((xx - 80) ** 2 + (yy - 80) ** 2) <= 52 ** 2
+    alpha_src = face_mask.astype(np.float32)
+    rgb_src = np.full((h, w, 3), 0.14, dtype=np.float32)
+    rgb_src[face_mask] = [0.78, 0.56, 0.42]
+    # Add high-contrast eyes and mouth inside eroded region
+    rgb_src[62:70, 58:68] = [0.06, 0.05, 0.05]
+    rgb_src[62:70, 92:102] = [0.06, 0.05, 0.05]
+    rgb_src[96:104, 66:94] = [0.18, 0.04, 0.04]
+
+    sil_same = compute_silhouette_metrics(alpha_src, alpha_src)
+    ssim_same = compute_foreground_ssim(rgb_src, rgb_src, face_mask, face_mask)
+    pdist_same = compute_perceptual_distance(rgb_src, rgb_src, face_mask, face_mask)
+    feat_same = compute_closeup_feature_retention(rgb_src, rgb_src, face_mask, face_mask)
+
+    if sil_same["iou"] != 1.0 or ssim_same["ssim_rgb"] != 1.0 or pdist_same["distance"] != 0.0 or feat_same["feature_recall"] != 1.0:
+        errors.append(
+            f"Identical face check failed: iou={sil_same['iou']}, ssim={ssim_same['ssim_rgb']}, "
+            f"dist={pdist_same['distance']}, feat={feat_same['feature_recall']}"
+        )
+
+    # Erase eyes and mouth -> feature_recall must drop sharply (< 0.35)
+    rgb_erased = np.full((h, w, 3), 0.14, dtype=np.float32)
+    rgb_erased[face_mask] = [0.78, 0.56, 0.42]
+    feat_lost = compute_closeup_feature_retention(rgb_src, rgb_erased, face_mask, face_mask)
+    if feat_lost["feature_recall"] >= 0.35:
+        errors.append(f"Erased eyes/mouth not caught: feature_recall={feat_lost['feature_recall']}")
+
+    # Remove a ~3.5% protruding limb/accessory blob from output silhouette
+    alpha_limb = alpha_src.copy()
+    alpha_src_with_acc = alpha_src.copy()
+    acc_blob = ((xx - 138) ** 2 + (yy - 80) ** 2) <= 10 ** 2
+    alpha_src_with_acc[acc_blob] = 1.0
+    sil_lost = compute_silhouette_metrics(alpha_src_with_acc, alpha_limb)
+    if sil_lost["largest_missing_frac"] <= 0.02:
+        errors.append(f"Missing limb/accessory blob not caught: largest_missing_frac={sil_lost['largest_missing_frac']}")
+
+    # Realistic imperfect metrics must NOT yield fake 100/100
+    degraded_score = compute_honest_score(
+        {
+            "mean_iou": 0.92,
+            "mean_ssim": 0.84,
+            "mean_perceptual_dist": 0.11,
+            "closeup_feature_recall": 0.88,
+            "p95_src_to_out_ratio": 0.012,
+            "lost_3d_cluster_count": 0,
+            "missing_sil_blob_count": 0,
+            "tech_fraction": 1.0,
+        },
+        [],
+    )
+    if degraded_score >= 95.0:
+        errors.append(f"Honest score inflated for degraded metrics: {degraded_score}")
+
+    if not errors:
+        print("[PASS] Honest QA synthetic metric sensitivity check (IoU/SSIM/feature loss/score)")
+    return errors
+
+
 def main() -> int:
     all_errors: list[str] = []
     all_errors.extend(check_python_syntax())
     all_errors.extend(check_budgets_json())
     all_errors.extend(check_unity_and_shader())
     all_errors.extend(check_docs_media_and_hygiene())
+    all_errors.extend(check_honest_qa_metrics())
 
     if all_errors:
         print("\n[FAIL] Validation errors:")

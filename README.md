@@ -1,198 +1,132 @@
-# Forge3D — Automated AI-to-Mobile 3D Asset & Rigging Pipeline
+# Forge3D — Any AI Mesh to Game-Ready Low-Poly Asset
 
 [![CI Validation](https://github.com/MehaalKhan3964/forge3d/actions/workflows/ci.yml/badge.svg)](https://github.com/MehaalKhan3964/forge3d/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Blender 5.2 LTS](https://img.shields.io/badge/Blender-5.2%20LTS-orange.svg)](https://www.blender.org/)
-[![Unity 6 URP](https://img.shields.io/badge/Unity%206-Mobile%20URP-blue.svg)](https://unity.com/)
-[![Cost: $0 Local](https://img.shields.io/badge/Cost-%240%20Open--Source-brightgreen.svg)](#open-source-stack--credits)
+[![Blender 4.2+ / 5.2 LTS](https://img.shields.io/badge/Blender-4.2%2B%20%7C%205.2%20LTS-orange.svg)](https://www.blender.org/)
+[![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-blue.svg)](requirements.txt)
 
-**Forge3D** is an automated, **$0 open-source** 3D Technical Art pipeline that transforms raw, unoptimized AI-generated 3D meshes (`~900K+` triangle soups) and parametric procedural quad props into **60 FPS Unity 6 Mobile URP** game assets — complete with 3-LOD ladders, GPU-baked textures, custom Vertex Color shader channels, Mecanim Humanoid rigs, swappable facial expressions, and an **18-Gate Strict Judge QA suite**.
+**Forge3D** is an open-source CLI pipeline that turns raw, dense AI-generated 3D meshes (Tripo, Meshy, Hunyuan3D, `.glb`/`.fbx`/`.obj`) into **clean, game-ready low-poly assets** with baked PBR detail, hard-edge control, auto-rigging, LOD chains, and honest automated visual QA.
 
 <p align="center">
-  <img src="docs/media/env_diorama_with_chotu.png" alt="Forge3D Golden-Hour Bazaar Diorama with Chotu v3" width="92%" />
+  <img src="docs/examples/forge3d_before_after.gif" alt="Forge3D Animated Before/After Wipe Across 6 Model Categories" width="96%" />
   <br />
-  <em>One-World Look-Dev Proof: 100%-quad procedural bazaar props + shared 1024px Master Trim Sheet + 2,326-tri rigged hero character (Cycles OptiX).</em>
+  <em>Same CLI, zero per-model edits across 6 categories: raw/high-poly source meshes vs. low-poly baked outputs.</em>
 </p>
 
 ---
 
-## Verified Benchmark Results
+## 3-Command Quick Start
 
-| Asset / Run | Input Source | LOD0 / LOD1 / LOD2 Tris | Quad Ratio | Rig / Colliders | UV & Look-Dev | Strict Judge QA |
-|---|---|---:|---:|---|---|---|
-| **Chotu v3** (`hero`, `faceted`) | `927,291`-tri raw AI `.glb` | **`2,326` / `1,278` / `664`** (**`-99.7%`**) | **`99.3%`** | `22` Unity Mecanim bones, `<= 4` weights/vert, `0.00 mm` leg bleed, `1.91x` max stretch | `2.65x` linear head texel boost, hair delighting, `Col_Forge3D`, `7` swappable expressions (`0` extra bones) | **`PASSED 100/100`** (`17/17` gates, Gate 18 stretch `1.05x`, `IoU 0.957/0.952`) |
-| **Chai Cart Stall** (`prop`, `stylized_quad`) | Parametric pure-quad `.obj` | **`2,316` / `1,272` / `736`** | **`100.0%`** | **`0` bones** (GPU-Instancing static) + `126`-tri convex `_COL` | Shared `1024px` Trim Sheet (`1` material), Weighted Face Normals (`>= 38 deg`), `Col_Forge3D` | **`PASSED 100/100`** (`12/12` gates, Gate 18 stretch `1.04x`) |
-| **Jugaad Street Lantern** (`prop`, `stylized_quad`) | Parametric pure-quad `.obj` | **`768` / `422` / `342`** | **`100.0%`** | **`0` bones** (GPU-Instancing static) + `126`-tri convex `_COL` | Shared `1024px` Trim Sheet (`1` material), glowing emission map, Weighted Normals | **`PASSED 100/100`** (`12/12` gates, Gate 18 stretch `1.11x`) |
-| **Modular Clothes & NPC/Prop Batch** | Multi-asset manifest (`4/4` batch pass) | Profile-budgeted (`400`–`1,898` LOD0) | Clean quads | Shared `22`-bone garment transfer (`1.14x` squat stretch) / convex props | Single mobile PBR / Stylized Mobile URP export | **`4/4 PASSED 100/100`** (`csc.dll /warnaserror`: `0` errors) |
-
----
-
-## Architecture
-
-```mermaid
-flowchart LR
-    A["Raw AI Mesh (.glb/.fbx/.obj)<br/>or Parametric Quad Kit"] --> S1["Stage 1: Sanitize<br/>Height normalize, -Y front,<br/>debris strip, Voxel Manifold"]
-    S1 --> S2["Stage 2: Retopo & LODs<br/>AutoRemesher / QuadriFlow /<br/>Peak-Preserving Shrinkwrap + Weighted Normals"]
-    S2 --> S3["Stage 3 & 3b: UV, Bake & Expressions<br/>Head Texel Priority / Trim Preservation,<br/>Cycles OptiX Bake, Col_Forge3D, 7 SDF Faces"]
-    S3 --> S4["Stage 4: Universal Rigging<br/>Humanoid (10x Voxel Proxy) | Clothes |<br/>Creature (SkinTokens MIT) | Prop (_COL)"]
-    S4 --> S5["Stage 5: 18-Gate Strict Judge QA<br/>Manifold, Quads >= 90%, 6-Pose Stretch,<br/>Gate 18 UV Aspect Stretch, PNG Scorecard"]
-    S5 -->|1x auto-recovery on fixable bake/skin| S3
-    S5 -->|PASSED 100/100| S6["Stage 6: Unity 6 Mobile URP Export<br/>FBX + asset_manifest.json + ASTC Importer +<br/>Forge3D_StylizedMobile.shader"]
+```bash
+git clone https://github.com/MehaalKhan3964/forge3d.git && cd forge3d
+pip install -r requirements.txt
+python forge3d.py input.glb --tris 2000 --profile hero
 ```
 
-### Core Engineering Highlights
+### One-Command Demo (No Input Mesh Needed)
 
-1. **Pure-Quad Environment Craft & Mobile GPU Efficiency:**
-   - [trim_sheet_baker.py](scripts/trim_sheet_baker.py) sculpts 3D geometry across 6 seamless horizontal bands and bakes a single **1024×1024 Master Trim Sheet** (`trim_albedo.png`, `trim_normal.png`, Unity URP RGBA MaskMap `trim_orm.png`, `trim_emission.png`).
-   - [prop_kit_generator.py](scripts/prop_kit_generator.py) parametrically builds **100%-quad** modular props (`chai_cart_stall`, `jugaad_street_lantern`, `bazaar_arch_pillar`, `jugaad_workbench_prop`) using 1:1 world-aspect UVs, Weighted Face Normals (`WEIGHTED_NORMAL`, sharp edges `>= 38 deg`), and `Col_Forge3D` vertex channels (`R=AO`, `G=Curvature`, `B=HeightGradient`, `A=Wind/Glow`) — **1 shared material across the entire bazaar**.
-2. **Vertex-Color Driven Unity 6 URP Shader (`SRP Batcher` + `GPU Instancing`):**
-   - [Forge3D_StylizedMobile.shader](unity_package/Shaders/Forge3D_StylizedMobile.shader) puts all per-material properties in `CBUFFER_START(UnityPerMaterial)` and enables `#pragma multi_compile_instancing` across `ForwardLit`, `ShadowCaster`, and `DepthOnly`, delivering stylized crevice AO, edge highlights, cool-plum shadow tinting, Fresnel rim light, and wind sway with **zero extra texture samples** on tile-based mobile GPUs (Mali-G52 / Adreno 610).
-3. **Peak-Preserving Retopology & Expression Atlas (`0` Extra Bones):**
-   - [02_retopo_lods.py](scripts/02_retopo_lods.py) pairs `AutoRemesher` / `QuadriFlow` with peak-preserving silhouette shrinkwrap and multi-part closed-box LOD protection so low-poly hair spikes and cart panels survive `LOD0 -> LOD1 -> LOD2` reduction intact.
-   - [03b_bake_expressions.py](scripts/03b_bake_expressions.py) synthesizes 7 vector-crisp SDF facial expression maps (`happy`, `skeptical`, `shocked`, `angry`, `laughing`, `thinking`, `winking`) calibrated directly to 3D facial landmarks and swapped at runtime via zero-allocation `MaterialPropertyBlock` in [FaceExpressionSwapper.cs](unity_package/Runtime/FaceExpressionSwapper.cs).
-4. **18-Gate Automated "Strict Judge" QA (`05_strict_judge_qa.py`):**
-   - Beyond watertightness (`nm == 0`, outward normals `>= 99.5%`), the judge runs a **6-pose deformation stress test** (`T-pose`, `Idle`, `Overhead`, `90 deg Squat`, `Run Stride`, `Spine Twist`), checks cross-leg weight bleed (`< 5 mm`) and joint volume retention (`>= 55%`), verifies silhouette IoU & albedo delta, enforces `quad_ratio >= 90%` on `stylized_quad` assets, and fails distorted UVs via **Gate 18 (`uv_aspect_stretch`)**.
+Run an end-to-end demo that procedurally generates a high-poly `.glb` prop via Blender and processes it through all stages + Honest QA:
+
+```bash
+python demo.py
+```
+
+Outputs land in `out/demo/result/` including FBX/GLB exports (`_quad` and `_tri`), 1024px PBR maps, LOD0–LOD2, and the Honest QA side-by-side comparison PNG.
 
 ---
 
-## Visual Showcase
+## Features
 
-<details open>
-<summary><strong>1. Character Pipeline: Raw 927K AI Mesh -> 2,326-Tri 99.3%-Quad Unity Humanoid + 7 Expressions</strong></summary>
+1. **Sanitize & Measure (`01_sanitize_ai_mesh.py`)**: Imports `.glb`/`.gltf`/`.fbx`/`.obj`, removes tiny loose debris, welds duplicate vertices, normalizes orientation/grounding/scale, and auto-detects bilateral symmetry and proportions from geometry—zero hardcoded asset names.
+2. **Feature-Aware Retopology & LODs (`02_retopo_lods.py`)**: Hits your target triangle budget (`--tris`) with `AutoRemesher` / `QuadriFlow` / curvature- & feature-protected collapse decimation, enforces X-symmetry mirroring when detected, and generates `LOD0`–`LOD2` (configurable `1`–`4` LODs via `--lods`).
+3. **Sharp Feature & Weighted Normals**: Preserves hard mechanical edges using `--sharp-angle` dihedral thresholds (default `38°`) and weighted face normals instead of blindly smoothing creases.
+4. **Detail-Preserving Bake & Delighting (`03_uv_and_bake.py`)**: UV-packs without overlaps (boosting hero face/head texel allocation geometrically), bakes tangent-space **Normal**, **Albedo**, **AO**, **Curvature**, and **ORM MaskMap** textures from the high-poly source, and delights directional baked shadows (`--no-delight` to disable).
+5. **Auto-Rigging & Colliders (`04*.py`)**:
+   - `hero` / `humanoid` / `npc`: Mecanim-compatible humanoid skeleton (`<= 4` weights/vert, clean joint loops, optional `--with-fingers`).
+   - `creature` / `animal`: `SkinTokens` (optional) or PCA spine fallback rig.
+   - `prop` / `vehicle` / `weapon`: Static asset + convex `_COL` hull (`<= 128` tris).
+6. **Honest Quality Checks (`05_strict_judge_qa.py`)**: Renders normal-map-lit `front`, `side`, `back`, and `close-up` turntable views of `Source` vs `LOD0`, measures Silhouette IoU, normal-lit SSIM, multi-scale Lab gradient perceptual distance (or `LPIPS` if installed), close-up feature recall, and 3D BVH cluster drift—**refusing export** (`exit 2`) if limbs, eyes, or accessories vanish.
+7. **Dual Quad + Tri Export (`06_export_unity.py`)**: Writes `_quad.fbx`/`_quad.obj` (topology inspection/sculpting) alongside `_tri.fbx`/`_tri.glb` + `asset_manifest.json` + optional Unity 6 URP importer/shader scripts (`unity_package/`).
 
-![Before vs After LODs](docs/media/chotu_before_after_lods.png)
-![Chotu v3 Expressions & Poses](docs/media/chotu_showcase_sheet.png)
-![Chotu v2 vs v3 Refinement](docs/media/chotu_v3_vs_v2_comparison.png)
+---
 
-</details>
+## Benchmark Comparison (Zero Edits Between Runs)
 
-<details open>
-<summary><strong>2. Environment Pipeline: 100%-Quad Prop Kit, Wireframe Proof & Shared 1024px Trim Sheet</strong></summary>
+All 6 runs below executed the same `forge3d.py` pipeline with **zero per-asset code changes**:
 
-![Environment Showcase Sheet](docs/media/env_showcase_sheet.png)
+| Category | Source Asset | Profile | Source -> LOD0 Tris | Quad % | Size (Src -> Out GLB*) | Time | IoU / Turntable SSIM | Honest Score | Verdict |
+|---|---|---|---:|---:|---:|---:|---:|---:|---|
+| **AI Hero** | `raw.glb` (AI mesh) | `hero` | `876,461` -> `1,742` (`-99.8%`) | `100.0%` | `30.65` -> `2.48 MB` | `126.5s` | `0.953` / `0.831` | `87.4/100` | `PASSED` |
+| **Humanoid** | `Soldier.glb` (Three.js) | `hero` | `11,376` -> `1,840` (`-83.8%`) | `10.0%` | `2.06` -> `3.43 MB` | `67.4s` | `0.948` / `0.787` | `87.7/100` | `PASSED` |
+| **Animal** | `horse_statue_01` (Poly Haven CC0) | `animal` | `22,388` -> `1,838` (`-91.8%`) | `5.9%` | `2.26` -> `4.26 MB` | `158.5s` | `0.984` / `0.940` | `96.3/100` | `PASSED` |
+| **Vehicle** | `covered_car` (Poly Haven CC0) | `vehicle` | `12,592` -> `2,374` (`-81.1%`) | `82.5%` | `7.68` -> `3.82 MB` | `46.1s` | `0.973` / `0.911` | `89.7/100` | `PASSED` |
+| **Prop** | `DamagedHelmet.glb` (Khronos) | `prop` | `15,452` -> `1,656` (`-89.3%`) | `10.2%` | `3.60` -> `4.18 MB` | `87.0s` | `0.969` / `0.619` | `85.2/100` | `PASSED` |
+| **Weapon** | `ornate_medieval_mace` (Poly Haven CC0) | `weapon` | `14,762` -> `1,380` (`-90.7%`) | `1.9%` | `8.17` -> `4.99 MB` | `61.1s` | `0.918` / `0.834` | `88.9/100` | `PASSED` |
 
-</details>
+> *Why can small `.glb`/`.gltf` sources grow slightly (`2.06 -> 3.43 MB`) while dense meshes shrink by `>90%` (`30.65 -> 2.48 MB`)? `*_tri.glb` packs `LOD0–LOD2` plus full 1024px PNG PBR maps (`albedo`, `normal`, `ao`, `orm`, `emission`). For production mobile builds, pass `--tex-size 512` or compress textures to ASTC/KTX2 inside your engine.*
+
+Full side-by-side turntable sheets are stored in [`docs/examples/`](docs/examples/) and summarized in [`docs/examples/phase3_benchmarks.json`](docs/examples/phase3_benchmarks.json).
 
 <details>
-<summary><strong>3. Automated 18-Gate Strict Judge Scorecards (100/100 PASS)</strong></summary>
+<summary><strong>View Full 6-Model Before/After Contact Grid</strong></summary>
 
-![Chotu v3 Strict Judge](docs/media/chotu_v3_strict_judge.png)
-![Chai Cart Stall Strict Judge](docs/media/prop_chai_cart_stall_strict_judge.png)
+![Forge3D 6-Model Phase 3 Benchmark Grid](docs/examples/phase3_5models_grid.png)
 
 </details>
 
 ---
 
-## Universal Asset Profiles
+## Honest Limitations
 
-| `-Type` | Style Support | LOD0 Max Tris | Rigging Strategy | Key Outputs |
-|---|---|---:|---|---|
-| `hero` / `humanoid` | `detailed`, `faceted`, `stylized_quad` | `5,000` (`2,600` faceted) | 22-bone Mecanim + 10x Voxel Proxy + Surgical Limb Isolation | `.fbx`, `LOD0–2`, `URP` maps, optional 7 expression textures |
-| `npc` | `detailed`, `faceted`, `stylized_quad` | `3,500` (`1,900` faceted) | 22-bone Mecanim Humanoid (`<= 4` weights/vert) | `.fbx`, `LOD0–2`, `asset_manifest.json` |
-| `clothes` | `detailed`, `faceted`, `stylized_quad` | `2,000` (`1,200` faceted) | Shared skeleton weight transfer (`04e_rig_clothes.py`) + limb-bleed strip | `.fbx` + `ModularEquipmentAttacher.cs` |
-| `prop` | `stylized_quad`, `faceted`, `detailed` | `4,500` (`1,800` faceted) | Static `0`-bone GPU-Instancing (`-StaticProp`) or articulated pivot + `_COL` hull (`<= 128` tris) | `.fbx`, `_COL` convex collider, shared Trim Sheet support |
-| `creature` | `detailed`, `faceted`, `stylized_quad` | `4,000` (`2,200` faceted) | `SkinTokens` (MIT) AI rigger + Blender PCA spine fallback (`04b_rig_creature.py`) | Generic Rig `.fbx`, normalized tails, `LOD0–2` |
+- **Transparent multi-layer interiors:** Assets with transparent glass enclosures surrounding dozens of separate interior sub-meshes (e.g., full car cabins with 60 interior seats/dashboard parts) cannot be represented faithfully by a single-hull mobile shell; Honest QA intentionally detects the missing internal 3D clusters (`Lost3D`) and rejects export rather than silently shipping broken geometry.
+- **Quad ratio vs. thin silhouette preservation:** Smooth, watertight models (`raw.glb`, `covered_car`) achieve `82%–100%` quads via `QuadriFlow`. Assets with narrow tubes, spikes, or thin armor straps (`DamagedHelmet`, `horse_statue_01`, `ornate_medieval_mace`) automatically fall back to feature-protected collapse decimation (`2%–10%` quads) when uniform quad remeshing shrinks or erases thin protruding parts.
+- **Mirror-glossy curved low-poly surfaces:** Very low-roughness metallic domes (`DamagedHelmet`) can exhibit mild pixel specular shift at `< 2k` triangles (`Turntable SSIM ~0.62`, while silhouette IoU stays `0.969` and multi-scale perceptual Lab distance stays `0.149`).
+- **Local Blender requirement:** Forge3D orchestrates **Blender `4.2+` / `5.x`** locally. `AutoRemesher` and `torch`/`lpips` are optional—when absent, Forge3D automatically uses Blender's built-in remeshers and its zero-dependency NumPy perceptual distance metric.
 
 ---
 
-## Quickstart
+## Installation (Windows & Linux)
 
-### Prerequisites
-- **Blender 5.2 LTS** (or `>= 4.2`, Cycles GPU recommended)
-- **PowerShell 5.1 / 7+** & **Python 3.10+** (with `Pillow` & `numpy` for showcase/scorecard compositing)
-- Optional: **AutoRemesher 1.2.0** CLI (`FORGE3D_AUTOREMESHER`), **Unity 6** (`URP 17+`)
+### 1. Prerequisites
+- **Python `3.10+`**
+- **Blender `4.2+` or `5.2 LTS`** (Cycles GPU recommended; works on CPU too)
 
-Set optional environment overrides if tools are not on `PATH` or default Windows locations:
+#### Windows 10 / 11
 ```powershell
-$env:FORGE3D_BLENDER      = "C:\Program Files\Blender Foundation\Blender 5.2\blender.exe"
-$env:FORGE3D_AUTOREMESHER = "C:\path\to\autoremesher.exe"
-$env:FORGE3D_PYTHON       = "python"
+# Install Blender (if not already installed)
+winget install BlenderFoundation.Blender.LTS
+
+# Clone and install Python dependencies (or editable CLI entry point `forge3d`)
+git clone https://github.com/MehaalKhan3964/forge3d.git
+cd forge3d
+pip install -r requirements.txt
+pip install -e .   # optional: installs `forge3d` console command
 ```
+If Blender is in a custom folder, pass `--blender "C:\Path\To\blender.exe"` or set `$env:FORGE3D_BLENDER`.
 
-### Run End-to-End Pipeline (`forge3d.ps1`)
-```powershell
-# 1. Stylized Low-Poly Hero Character (with 7 swappable expression maps)
-.\forge3d.ps1 -InputModel ".\samples\hero_raw.glb" -Name chotu_v3 -Type hero -Style faceted -Height 1.60 -ExprSheet ".\samples\expr_sheet.jpg"
+#### Linux (Ubuntu / Debian)
+```bash
+# Install Python dependencies
+git clone https://github.com/MehaalKhan3964/forge3d.git && cd forge3d
+python3 -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+pip install -e .
 
-# 2. Modular Trim-Sheeted All-Quad Static Prop (preserves Trim UVs & 100% Quads)
-.\forge3d.ps1 -InputModel ".\out\env_quad_showcase\props\chai_cart_stall.obj" -Name prop_chai_cart_stall -Type prop -Style stylized_quad -PreserveTrimUVs -StaticProp
-
-# 3. Modular Wearable Clothes Aligned to a Rigged Character
-.\forge3d.ps1 -InputModel ".\samples\vest.glb" -Name hero_vest -Type clothes -Style faceted -ReferenceRig ".\out\chotu_v3\stage4_rigged.blend"
-
-# 4. Batch Process Multiple Assets
-.\batch_forge3d.ps1 -Folder ".\raw_props" -Type prop -Style stylized_quad -Pivot bottom
+# Download Blender LTS tarball (apt packages are often < 4.2) and add to PATH or set FORGE3D_BLENDER
+export FORGE3D_BLENDER=/opt/blender/blender
 ```
-
-### Generate Master Trim Sheet & All-Quad Environment Kit
-```powershell
-blender -b -P .\scripts\trim_sheet_baker.py -- --size 1024
-blender -b -P .\scripts\prop_kit_generator.py
-blender -b -P .\scripts\showcase_environment.py
-```
-
-### Unity 6 Mobile URP Setup
-1. Copy `unity_package/Editor/`, `unity_package/Runtime/`, and `unity_package/Shaders/` into your Unity 6 URP project's `Assets/` folder.
-2. Drop any generated `out/<name>/unity_ready/` bundle into `Assets/Models/<name>/` — [Forge3DMobileImporter.cs](unity_package/Editor/Forge3DMobileImporter.cs) automatically configures `ASTC 6x6` / `ASTC 4x4`, `ModelImporterNormals.Import` (Weighted Normals) or `0 deg` flat normals, `<= 4` bone skinning, Humanoid/Static setup, and GPU Instancing.
-3. Click **`Tools -> Forge3D -> Build Mobile Prefab`** to assemble the 3-level `LODGroup`, convex `_COL` `MeshCollider`, and `Forge3D/StylizedMobile` material automatically.
+Headless Linux servers do **not** need a display server for `forge3d.py` (`blender -b` runs Cycles CPU/CUDA/HIP/OptiX offscreen).
 
 ---
 
-## Repository Structure
+## Profiles, CLI Reference & Extras
 
-```text
-forge3d-mobile-pipeline/
-├── forge3d.ps1                     # 6-stage orchestrator (+ auto-recovery QA loop)
-├── batch_forge3d.ps1               # Multi-asset folder / JSON manifest batch runner
-├── setup_ai_rigger.ps1             # Optional isolated uv venv setup for SkinTokens (MIT)
-├── config/
-│   └── budgets.json                # Per-type triangle budgets & 18-gate QA thresholds
-├── scripts/
-│   ├── 01_sanitize_ai_mesh.py      # Orientation (-Y front), grounding, debris removal, Voxel clean
-│   ├── 02_retopo_lods.py           # AutoRemesher/QuadriFlow + Peak-Preserving Shrinkwrap + Weighted Normals
-│   ├── 03_uv_and_bake.py           # Head texel priority / Trim preservation, Cycles OPTIX bake, Col_Forge3D
-│   ├── 03b_bake_expressions.py     # Landmarks-calibrated 7 SDF facial expression atlas generator
-│   ├── 04_rig_humanoid.py          # 22-bone Mecanim rig + 10x voxel proxy + surgical limb isolation
-│   ├── 04b_rig_creature.py         # SkinTokens (MIT) AI creature rigger + Blender PCA spine fallback
-│   ├── 04c_rig_prop.py             # Static (0-bone) / articulated prop setup + <=128-tri convex _COL hull
-│   ├── 04d_normalize_accurig.py    # External AccuRIG FBX skeleton & LOD normalization
-│   ├── 04e_rig_clothes.py          # Modular garment weight transfer + anatomical limb-bleed stripper
-│   ├── 05_strict_judge_qa.py       # 18-Gate automated QA + 6-pose stress test + scorecard PNG
-│   ├── 06_export_unity.py          # Unity 6 FBX + asset_manifest.json + C#/Shader bundle exporter
-│   ├── trim_sheet_baker.py         # Cycles OptiX 3D-sculpted 6-band 1024px Master Trim Sheet baker
-│   ├── prop_kit_generator.py       # Parametric 100%-quad bazaar prop kit (.obj + .glb)
-│   ├── showcase_environment.py     # Golden-hour diorama, Freestyle quad proof & turntable compositor
-│   └── showcase_chotu.py           # Character expression, action pose & before/after LOD gallery renderer
-├── unity_package/
-│   ├── Editor/Forge3DMobileImporter.cs
-│   ├── Runtime/FaceExpressionSwapper.cs
-│   ├── Runtime/ModularEquipmentAttacher.cs
-│   └── Shaders/Forge3D_StylizedMobile.shader
-├── docs/
-│   ├── QUAD_PROPS_AND_STYLIZED_MOBILE_GUIDE.md
-│   ├── SOTA_RESEARCH.md
-│   ├── WORKFLOW_AND_INPUT_RULES.md
-│   ├── INTERVIEW_PREP.md
-│   └── media/
-└── tests/
-    └── validate_repo.py            # Offline CI validator (syntax, budgets, shader, credential scan)
-```
+- **Profiles & Full CLI Flags:** See **[`docs/PROFILES_AND_CLI.md`](docs/PROFILES_AND_CLI.md)** (covers `hero`, `humanoid`, `npc`, `clothes`, `creature`, `animal`, `prop`, `vehicle`, `weapon`, and every flag) or run `python forge3d.py --list-profiles`.
+- **Example Procedural Kits:** Standalone trim-sheet baking and parametric prop kit demos live in [`examples/`](examples/).
+- **Unity 6 Mobile URP Integration:** Optional C# auto-importer (`ASTC` textures, `LODGroup`, `_COL` convex colliders) and instanced `Forge3D/StylizedMobile` shader live in [`unity_package/`](unity_package/).
 
 ---
 
-## Documentation & Deep Dives
+## License
 
-- [Quad Retopology, Code-Generated Props & Mobile GPU Engineering Guide](docs/QUAD_PROPS_AND_STYLIZED_MOBILE_GUIDE.md)
-- [SOTA Auto-Rigging & Retopology Benchmarks](docs/SOTA_RESEARCH.md)
-- [Input Conventions & Workflow Contract](docs/WORKFLOW_AND_INPUT_RULES.md)
-- [Technical Art / Game Tools Interview Cheat Sheet & CV Highlights](docs/INTERVIEW_PREP.md)
-
----
-
-## Open-Source Stack & Credits
-
-Forge3D is licensed under the [MIT License](LICENSE) and orchestrates `$0` commercial-safe open-source tools without bundling proprietary binaries:
-- **Blender 5.2 LTS** (`bpy`, `bmesh`, Cycles GPU, QuadriFlow, Weighted Normal, Freestyle)
-- **AutoRemesher** (`huxingyi/autoremesher`, MIT)
-- **SkinTokens / TokenRig** (`VAST-AI-Research/SkinTokens`, MIT — optional creature auto-rigging)
-- **Unity 6 Universal Render Pipeline** (`URP 17+` C# & HLSL)
+Released under the **[MIT License](LICENSE)**.

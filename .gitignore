@@ -31,3 +31,6 @@ Thumbs.db
 
 # Keep curated documentation showcase images tracked
 !docs/media/*.png
+!docs/examples/*.png
+!docs/examples/*.gif
+!docs/examples/*.json

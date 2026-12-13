@@ -39,10 +39,17 @@ def parse_args():
     ap = argparse.ArgumentParser(description="Render Golden-Hour Bazaar Diorama & Showcase Sheet")
     ap.add_argument("--out-dir", default=DEFAULT_OUT_DIR)
     ap.add_argument("--samples", type=int, default=96)
+    clean_default = os.path.join(PIPELINE_ROOT, "out", "chotu_clean", "stage4_rigged.blend")
+    v3_default = os.path.join(PIPELINE_ROOT, "out", "chotu_v3", "stage4_rigged.blend")
     ap.add_argument(
         "--chotu-blend",
-        default=os.path.join(PIPELINE_ROOT, "out", "chotu_v3", "stage4_rigged.blend"),
-        help="Optional path to Chotu v3 rigged blend for One-World proof shot",
+        default=clean_default if os.path.isfile(clean_default) else v3_default,
+        help="Optional path to Chotu rigged blend for One-World proof shot",
+    )
+    ap.add_argument(
+        "--chotu-only",
+        action="store_true",
+        help="Render only env_diorama_with_chotu.png (skip hero/wireframe/turntables/sheet rebuild)",
     )
     return ap.parse_args(argv)
 
@@ -785,7 +792,10 @@ def place_chotu_in_diorama(chotu_blend_path: str, loc: tuple, rot_z_deg: float):
     arm_obj.rotation_euler = Euler((0.0, 0.0, math.radians(rot_z_deg)), "XYZ")
 
     # Swap expression texture to expr_winking.png if present
-    expr_wink = os.path.join(os.path.dirname(chotu_blend_path), "textures", "expressions", "expr_winking.png")
+    chotu_root = os.path.dirname(chotu_blend_path)
+    expr_wink = os.path.join(chotu_root, "textures", "expressions", "expr_winking.png")
+    if not os.path.isfile(expr_wink):
+        expr_wink = os.path.join(chotu_root, "unity_ready", "textures", "expressions", "expr_winking.png")
     if os.path.isfile(expr_wink):
         wink_img = bpy.data.images.load(expr_wink, check_existing=True)
         wink_img.colorspace_settings.name = "sRGB"
@@ -794,8 +804,25 @@ def place_chotu_in_diorama(chotu_blend_path: str, loc: tuple, rot_z_deg: float):
                 if not mat or not mat.use_nodes:
                     continue
                 for n in mat.node_tree.nodes:
-                    if n.type == "TEX_IMAGE" and n.image and "albedo" in n.image.name.lower():
-                        n.image = wink_img
+                    if n.type == "TEX_IMAGE" and n.image:
+                        lname = n.image.name.lower()
+                        linked = [lk.to_socket.name for out in n.outputs for lk in out.links]
+                        if "emiss" in lname or any("Emission" in s for s in linked):
+                            continue
+                        if "albedo" in lname or "Base Color" in linked:
+                            n.image = wink_img
+
+    has_native_emission = False
+    for m_obj in mesh_objs:
+        for mat in m_obj.data.materials:
+            if not mat or not mat.use_nodes:
+                continue
+            for n in mat.node_tree.nodes:
+                if n.type == "TEX_IMAGE" and n.image:
+                    lname = n.image.name.lower()
+                    linked = [lk.to_socket.name for out in n.outputs for lk in out.links]
+                    if "emiss" in lname or any("Emission" in s for s in linked):
+                        has_native_emission = True
 
     # Roll-independent confident cheeky pose on Mecanim bones
     def set_bone_rot(bone_name, axis_angles):
@@ -817,13 +844,19 @@ def place_chotu_in_diorama(chotu_blend_path: str, loc: tuple, rot_z_deg: float):
     set_bone_rot("Spine", [((1, 0, 0), -2.0), ((0, 0, 1), 6.0)])
     set_bone_rot("Head", [((0, 0, 1), -8.0), ((1, 0, 0), -4.0), ((0, 1, 0), 5.0)])
     set_bone_rot("LeftShoulder", [((0, 1, 0), 4.0)])
-    set_bone_rot("LeftUpperArm", [((0, 1, 0), 42.0), ((0, 0, 1), -6.0)])
-    set_bone_rot("LeftLowerArm", [((0, 1, 0), 68.0), ((0, 0, 1), -10.0)])
+    set_bone_rot("LeftUpperArm", [((0, 1, 0), 36.0), ((0, 0, 1), -6.0)])
+    set_bone_rot("LeftLowerArm", [((0, 1, 0), 64.0), ((0, 0, 1), -10.0)])
     set_bone_rot("LeftHand", [((0, 1, 0), 18.0)])
+    set_bone_rot("LeftThumbProximal", [((0, 0, 1), 24.0), ((0, 1, 0), 18.0)])
+    set_bone_rot("LeftIndexProximal", [((0, 1, 0), 28.0)])
+    set_bone_rot("LeftMiddleProximal", [((0, 1, 0), 36.0)])
     set_bone_rot("RightShoulder", [((0, 1, 0), -4.0)])
-    set_bone_rot("RightUpperArm", [((0, 1, 0), -42.0), ((0, 0, 1), 6.0)])
-    set_bone_rot("RightLowerArm", [((0, 1, 0), -68.0), ((0, 0, 1), 10.0)])
+    set_bone_rot("RightUpperArm", [((0, 1, 0), -36.0), ((0, 0, 1), 6.0)])
+    set_bone_rot("RightLowerArm", [((0, 1, 0), -64.0), ((0, 0, 1), 10.0)])
     set_bone_rot("RightHand", [((0, 1, 0), -18.0)])
+    set_bone_rot("RightThumbProximal", [((0, 0, 1), -24.0), ((0, 1, 0), -18.0)])
+    set_bone_rot("RightIndexProximal", [((0, 1, 0), -28.0)])
+    set_bone_rot("RightMiddleProximal", [((0, 1, 0), -36.0)])
     set_bone_rot("LeftUpperLeg", [((0, 1, 0), -4.0)])
     set_bone_rot("RightUpperLeg", [((0, 1, 0), 4.0)])
 
@@ -841,21 +874,22 @@ def place_chotu_in_diorama(chotu_blend_path: str, loc: tuple, rot_z_deg: float):
             ev.to_mesh_clear()
         bpy.context.view_layer.update()
 
-    # Add glowing cyan satchel plug + soft cyan bounce light beside Chotu's satchel hip (rich cyan, no elbow blowout)
+    # Add glowing cyan satchel plug only when Chotu lacks a native emission map; always add soft cyan bounce light
     rot_m = Euler((0.0, 0.0, math.radians(rot_z_deg)), "XYZ").to_matrix()
-    plug_world = arm_obj.location + rot_m @ Vector((0.23, -0.04, 0.67))
-    bpy.ops.mesh.primitive_cube_add(size=1.0, location=plug_world)
-    plug_obj = bpy.context.active_object
-    plug_obj.name = "Chotu_SatchelGlowPlug"
-    plug_obj.scale = Vector((0.024, 0.042, 0.046))
-    plug_obj.rotation_euler = Euler((0.0, math.radians(12.0), math.radians(rot_z_deg)), "XYZ")
-    plug_mat = bpy.data.materials.new("Chotu_CyanPlugMat")
-    plug_mat.use_nodes = True
-    p_bsdf = next(n for n in plug_mat.node_tree.nodes if n.type == "BSDF_PRINCIPLED")
-    p_bsdf.inputs["Base Color"].default_value = (0.04, 0.88, 1.0, 1.0)
-    p_bsdf.inputs["Emission Color"].default_value = (0.04, 0.88, 1.0, 1.0)
-    p_bsdf.inputs["Emission Strength"].default_value = 2.4
-    plug_obj.data.materials.append(plug_mat)
+    if not has_native_emission:
+        plug_world = arm_obj.location + rot_m @ Vector((0.23, -0.04, 0.67))
+        bpy.ops.mesh.primitive_cube_add(size=1.0, location=plug_world)
+        plug_obj = bpy.context.active_object
+        plug_obj.name = "Chotu_SatchelGlowPlug"
+        plug_obj.scale = Vector((0.024, 0.042, 0.046))
+        plug_obj.rotation_euler = Euler((0.0, math.radians(12.0), math.radians(rot_z_deg)), "XYZ")
+        plug_mat = bpy.data.materials.new("Chotu_CyanPlugMat")
+        plug_mat.use_nodes = True
+        p_bsdf = next(n for n in plug_mat.node_tree.nodes if n.type == "BSDF_PRINCIPLED")
+        p_bsdf.inputs["Base Color"].default_value = (0.04, 0.88, 1.0, 1.0)
+        p_bsdf.inputs["Emission Color"].default_value = (0.04, 0.88, 1.0, 1.0)
+        p_bsdf.inputs["Emission Strength"].default_value = 2.4
+        plug_obj.data.materials.append(plug_mat)
 
     satchel_light_world = arm_obj.location + rot_m @ Vector((0.27, -0.07, 0.66))
     add_point_light("Chotu_CyanSatchelBounce", satchel_light_world, energy=3.8, color=(0.04, 0.88, 1.0), radius=0.04)
@@ -944,19 +978,23 @@ def main():
     cam = aim_camera((-3.45, -4.40, 2.10), (-0.05, 0.30, 1.14), lens_mm=34.0)
 
     hero_path = os.path.join(out_dir, "env_diorama_hero.png")
-    bpy.context.scene.render.filepath = hero_path
-    bpy.ops.render.render(write_still=True)
-
     wire_path = os.path.join(out_dir, "env_quad_wireframe.png")
-    render_quad_wireframe_proof(wire_path, cam, samples=36)
+    if not args.chotu_only:
+        bpy.context.scene.render.filepath = hero_path
+        bpy.ops.render.render(write_still=True)
 
-    # Optional One-World Proof Shot with Chotu v3 inside the Golden-Hour Bazaar Diorama
+        render_quad_wireframe_proof(wire_path, cam, samples=36)
+
+    # Optional One-World Proof Shot with Chotu v4/v3 inside the Golden-Hour Bazaar Diorama
     if args.chotu_blend and os.path.isfile(args.chotu_blend):
         if place_chotu_in_diorama(args.chotu_blend, (0.48, -0.82, z_floor), rot_z_deg=-26.0):
             chotu_hero_path = os.path.join(out_dir, "env_diorama_with_chotu.png")
             bpy.context.scene.render.filepath = chotu_hero_path
             bpy.ops.render.render(write_still=True)
             print(f"[Showcase] One-World Chotu shot -> {chotu_hero_path}")
+
+    if args.chotu_only:
+        return
 
     # Render 4 individual prop turntables (520x670 matching 326:420 composite cards!)
     tt_paths = render_individual_turntables(prop_blend_path, trim_dir, tmp_dir, samples=48)

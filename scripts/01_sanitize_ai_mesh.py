@@ -43,7 +43,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         "--type",
         dest="asset_type",
         default="humanoid",
-        choices=["humanoid", "hero", "npc", "clothes", "creature", "prop"],
+        choices=["humanoid", "hero", "npc", "clothes", "creature", "animal", "prop", "vehicle", "weapon"],
         help="Asset category",
     )
     ap.add_argument(
@@ -197,33 +197,57 @@ def center_and_ground(
     return scale_factor, (co_norm.max(axis=0) - co_norm.min(axis=0))
 
 
+def _is_closed_2manifold_component(flist: list[int], bm_faces, inv: np.ndarray) -> bool:
+    """Return True if component has >= 4 faces and forms a closed 2-manifold shell (even across UV splits)."""
+    if len(flist) < 4:
+        return False
+    if all(len(e.link_faces) == 2 for fi in flist for e in bm_faces[fi].edges):
+        return True
+    edge_counts: dict[tuple[int, int], int] = {}
+    for fi in flist:
+        for e in bm_faces[fi].edges:
+            a = int(inv[e.verts[0].index])
+            b = int(inv[e.verts[1].index])
+            if a == b:
+                return False
+            key = (a, b) if a < b else (b, a)
+            edge_counts[key] = edge_counts.get(key, 0) + 1
+    return bool(edge_counts) and all(cnt == 2 for cnt in edge_counts.values())
+
+
 def remove_floating_debris(obj: bpy.types.Object, min_vol_ratio: float = 0.015) -> dict:
-    """Delete floating debris islands (< min_vol_ratio of largest/total volume).
+    """Delete genuine floating debris islands while preserving legitimate multi-part sub-assemblies.
 
     Important: glTF meshes arrive with vertices split along UV/normal seams, so naive
     bmesh connectivity treats every UV island as separate! We group faces using
     spatially welded vertex coordinates (quantized to 1e-4 of max dimension) so
-    UV seams stay connected while genuinely detached floating specks are deleted.
+    UV seams stay connected.
+    Protected components (never deleted as debris):
+      - Closed 2-manifold components with >= 4 faces
+      - Significant structural sub-parts (>= 24 faces AND intersecting the main assembly bbox,
+        or >= 0.15% of total surface area with >= 12 faces)
+    Only tiny disconnected/detached noise specks or slivers are removed.
     """
     me = obj.data
     n_verts = len(me.vertices)
     n_polys = len(me.polygons)
     if n_verts == 0 or n_polys == 0:
-        return {"components_before": 0, "components_removed": 0, "faces_removed": 0}
+        return {"components_before": 0, "components_removed": 0, "faces_removed": 0, "protected_manifold": 0}
 
     co = np.empty(n_verts * 3, dtype=np.float64)
     me.vertices.foreach_get("co", co)
     co = co.reshape(n_verts, 3)
-    extent = float(np.max(co.max(axis=0) - co.min(axis=0)))
+    bmin_all = co.min(axis=0)
+    bmax_all = co.max(axis=0)
+    extent = float(np.max(bmax_all - bmin_all))
+    overall_diag = float(np.linalg.norm(bmax_all - bmin_all))
     eps = max(extent * 1e-4, 1e-5)
 
     # Quantize vertex positions to weld UV/normal splits for connectivity
     q = np.rint(co / eps).astype(np.int64)
-    # Build welded vertex id mapping
     _, inv = np.unique(q, axis=0, return_inverse=True)
     n_weld = int(inv.max()) + 1
 
-    # Union-Find on welded vertices across polygons
     parent = np.arange(n_weld, dtype=np.int32)
 
     def find(x: int) -> int:
@@ -232,7 +256,6 @@ def remove_floating_debris(obj: bpy.types.Object, min_vol_ratio: float = 0.015) 
             x = int(parent[x])
         return x
 
-    # Build polygon -> first welded vertex list & union all verts in each poly
     bm = bmesh.new()
     bm.from_mesh(me)
     bm.verts.ensure_lookup_table()
@@ -247,7 +270,6 @@ def remove_floating_debris(obj: bpy.types.Object, min_vol_ratio: float = 0.015) 
                 parent[rv] = r0
         face_rep[fi] = r0
 
-    # Compress roots and group faces by component
     comp_faces: dict[int, list[int]] = {}
     for fi in range(len(bm.faces)):
         root = find(int(face_rep[fi]))
@@ -255,10 +277,11 @@ def remove_floating_debris(obj: bpy.types.Object, min_vol_ratio: float = 0.015) 
 
     if len(comp_faces) <= 1:
         bm.free()
-        return {"components_before": len(comp_faces), "components_removed": 0, "faces_removed": 0}
+        return {"components_before": len(comp_faces), "components_removed": 0, "faces_removed": 0, "protected_manifold": 0}
 
-    # Estimate bounding-box volume & surface area per component
-    comp_metrics: list[tuple[int, float, float, int]] = []
+    # Estimate bounding box, volume & surface area per component
+    comp_metrics: list[tuple[int, float, float, int, np.ndarray, np.ndarray, float]] = []
+    total_area = 0.0
     for root, flist in comp_faces.items():
         v_idx = set()
         area = 0.0
@@ -268,23 +291,52 @@ def remove_floating_debris(obj: bpy.types.Object, min_vol_ratio: float = 0.015) 
             for v in f.verts:
                 v_idx.add(v.index)
         pts = co[list(v_idx)]
-        dims = np.maximum(pts.max(axis=0) - pts.min(axis=0), 1e-5)
+        cmin = pts.min(axis=0)
+        cmax = pts.max(axis=0)
+        dims = np.maximum(cmax - cmin, 1e-5)
         bbox_vol = float(dims[0] * dims[1] * dims[2])
-        comp_metrics.append((root, bbox_vol, area, len(flist)))
+        cdiag = float(np.linalg.norm(dims))
+        total_area += area
+        comp_metrics.append((root, bbox_vol, area, len(flist), cmin, cmax, cdiag))
 
-    comp_metrics.sort(key=lambda x: (x[1], x[2]), reverse=True)
+    # Rank by (area, vol) and compute structural assembly union bbox so detached hoses/accessories
+    # adjacent to ANY major part (not just the single largest sub-patch) are protected
+    comp_metrics.sort(key=lambda x: (x[2], x[1]), reverse=True)
     main_vol = comp_metrics[0][1]
     main_area = comp_metrics[0][2]
+    struct_parts = [c for c in comp_metrics if c[3] >= 32 or (c[2] / max(total_area, 1e-9)) >= 0.002]
+    if not struct_parts:
+        struct_parts = [comp_metrics[0]]
+    asm_cmin = np.min(np.stack([c[4] for c in struct_parts], axis=0), axis=0)
+    asm_cmax = np.max(np.stack([c[5] for c in struct_parts], axis=0), axis=0)
+    pad = max(overall_diag * 0.02, 1e-4)
 
     drop_roots = set()
-    for root, vol, area, nf in comp_metrics[1:]:
-        # Drop if BOTH bbox volume < min_vol_ratio * main AND surface area < min_vol_ratio * main
-        if vol < main_vol * min_vol_ratio and area < main_area * min_vol_ratio:
+    protected_manifold = 0
+    for root, vol, area, nf, cmin, cmax, cdiag in comp_metrics[1:]:
+        if _is_closed_2manifold_component(comp_faces[root], bm.faces, inv):
+            protected_manifold += 1
+            continue
+        touches_asm = bool(np.all(cmax >= (asm_cmin - pad)) and np.all(cmin <= (asm_cmax + pad)))
+        area_frac = area / max(total_area, 1e-9)
+        if touches_asm and nf >= 24:
+            continue
+        if area_frac >= 0.0015 and nf >= 12:
+            continue
+        # Only drop genuine tiny noise crumbs or far-detached small specks
+        if (nf < 24 and area_frac < 0.001 and cdiag < 0.04 * overall_diag) or (
+            not touches_asm and vol < main_vol * min_vol_ratio and area < main_area * min_vol_ratio
+        ):
             drop_roots.add(root)
 
     if not drop_roots:
         bm.free()
-        return {"components_before": len(comp_faces), "components_removed": 0, "faces_removed": 0}
+        return {
+            "components_before": len(comp_faces),
+            "components_removed": 0,
+            "faces_removed": 0,
+            "protected_manifold": protected_manifold,
+        }
 
     faces_to_del = [bm.faces[fi] for r in drop_roots for fi in comp_faces[r]]
     n_del = len(faces_to_del)
@@ -299,6 +351,7 @@ def remove_floating_debris(obj: bpy.types.Object, min_vol_ratio: float = 0.015) 
         "components_before": len(comp_faces),
         "components_removed": len(drop_roots),
         "faces_removed": n_del,
+        "protected_manifold": protected_manifold,
     }
 
 
@@ -482,6 +535,166 @@ def analyze_limbs(obj: bpy.types.Object) -> dict:
     }
 
 
+def analyze_geometry_and_symmetry(obj: bpy.types.Object, asset_type: str) -> tuple[dict, dict]:
+    """Generic geometry measurement, PCA extent, shell count, curvature zones, and bilateral X-symmetry."""
+    me = obj.data
+    n = len(me.vertices)
+    if n == 0:
+        empty_geo = {
+            "bbox_min": [0.0, 0.0, 0.0],
+            "bbox_max": [0.0, 0.0, 0.0],
+            "dimensions": [0.0, 0.0, 0.0],
+            "diag_m": 0.0,
+            "aspect_ratios": [1.0, 1.0, 1.0],
+            "pca_extents": [0.0, 0.0, 0.0],
+            "component_count": 0,
+            "segments": {},
+        }
+        empty_sym = {"is_symmetric": False, "symmetry_score": 0.0, "p90_dist_norm": 1.0, "mean_dist_norm": 1.0}
+        return empty_geo, empty_sym
+
+    co = np.empty(n * 3, dtype=np.float64)
+    me.vertices.foreach_get("co", co)
+    co = co.reshape(n, 3)
+
+    bmin = co.min(axis=0)
+    bmax = co.max(axis=0)
+    dims = np.maximum(bmax - bmin, 1e-6)
+    diag = float(np.linalg.norm(dims))
+    max_d = float(np.max(dims))
+    aspects = [round(float(d / max_d), 4) for d in dims]
+
+    # PCA principal axis extents (sorted descending)
+    centered = co - co.mean(axis=0)
+    if n >= 3:
+        cov = np.cov(centered.T)
+        eigvals, eigvecs = np.linalg.eigh(cov)
+        proj = centered @ eigvecs
+        pca_ext = sorted([float(x) for x in (proj.max(axis=0) - proj.min(axis=0))], reverse=True)
+    else:
+        pca_ext = sorted([float(d) for d in dims], reverse=True)
+
+    # Spatial-welded shell count + curvature/dihedral high-feature zone detection
+    eps = max(max_d * 1e-4, 1e-5)
+    q = np.rint(co / eps).astype(np.int64)
+    _, inv = np.unique(q, axis=0, return_inverse=True)
+    n_weld = int(inv.max()) + 1
+    parent = np.arange(n_weld, dtype=np.int32)
+
+    def _find(x: int) -> int:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = int(parent[x])
+        return x
+
+    bm = bmesh.new()
+    bm.from_mesh(me)
+    bm.verts.ensure_lookup_table()
+    bm.edges.ensure_lookup_table()
+    bm.normal_update()
+    for f in bm.faces:
+        r0 = _find(int(inv[f.verts[0].index]))
+        for v in f.verts[1:]:
+            rv = _find(int(inv[v.index]))
+            if rv != r0:
+                parent[rv] = r0
+    comp_sizes: dict[int, int] = {}
+    for f in bm.faces:
+        root = _find(int(inv[f.verts[0].index]))
+        comp_sizes[root] = comp_sizes.get(root, 0) + 1
+
+    # Dihedral feature angle per vertex
+    vert_max_angle = np.zeros(n, dtype=np.float64)
+    for e in bm.edges:
+        if len(e.link_faces) == 2:
+            ang = float(e.calc_face_angle(0.0))
+            v0, v1 = e.verts[0].index, e.verts[1].index
+            if ang > vert_max_angle[v0]:
+                vert_max_angle[v0] = ang
+            if ang > vert_max_angle[v1]:
+                vert_max_angle[v1] = ang
+    bm.free()
+
+    sharp_thresh = math.radians(30.0)
+    high_feature_mask = vert_max_angle >= sharp_thresh
+    high_feat_frac = float(high_feature_mask.mean())
+
+    # Spatial high-feature density across vertical thirds (normalized [0..1] along height)
+    z0, z1 = float(bmin[2]), float(bmax[2])
+    h_span = max(z1 - z0, 1e-6)
+    z_norm = (co[:, 2] - z0) / h_span
+    seg_info = {}
+    for label, lo, hi in (("lower_third", 0.0, 0.33), ("middle_third", 0.33, 0.67), ("upper_third", 0.67, 1.01)):
+        m_band = (z_norm >= lo) & (z_norm < hi)
+        if m_band.any():
+            pts_b = co[m_band]
+            seg_info[label] = {
+                "vert_fraction": round(float(m_band.mean()), 4),
+                "feature_fraction": round(float(high_feature_mask[m_band].mean()), 4),
+                "x_span_norm": round(float(np.ptp(pts_b[:, 0]) / max(dims[0], 1e-6)), 4),
+                "y_span_norm": round(float(np.ptp(pts_b[:, 1]) / max(dims[1], 1e-6)), 4),
+            }
+
+    # Bilateral X-symmetry detection via KDTree on up to 8000 uniformly sampled vertices
+    step = max(1, n // 8000)
+    pts = co[::step]
+    cx = 0.5 * float(bmin[0] + bmax[0])
+    kd = mathutils.kdtree.KDTree(len(pts))
+    for i, row in enumerate(pts):
+        kd.insert((float(row[0]), float(row[1]), float(row[2])), i)
+    kd.balance()
+
+    dists = np.empty(len(pts), dtype=np.float64)
+    for i, row in enumerate(pts):
+        mx = 2.0 * cx - float(row[0])
+        _co, _idx, d = kd.find((mx, float(row[1]), float(row[2])))
+        dists[i] = float(d)
+
+    p90_dist = float(np.percentile(dists, 90.0))
+    p98_dist = float(np.percentile(dists, 98.0))
+    mean_dist = float(np.mean(dists))
+    outlier_frac = float((dists > 0.02 * diag).mean())
+    p90_norm = p90_dist / max(diag, 1e-6)
+    p98_norm = p98_dist / max(diag, 1e-6)
+    mean_norm = mean_dist / max(diag, 1e-6)
+    symmetry_score = max(
+        0.0,
+        min(1.0, 1.0 - max(p90_dist / max(0.04 * diag, 1e-6), p98_dist / max(0.06 * diag, 1e-6))),
+    )
+    is_symmetric = bool(
+        p90_norm <= 0.007 and p98_norm <= 0.011 and outlier_frac <= 0.01
+    )
+
+    geo = {
+        "asset_type": asset_type,
+        "bbox_min": [round(float(x), 5) for x in bmin],
+        "bbox_max": [round(float(x), 5) for x in bmax],
+        "dimensions": [round(float(x), 5) for x in dims],
+        "diag_m": round(diag, 5),
+        "aspect_ratios": aspects,
+        "pca_extents": [round(x, 5) for x in pca_ext],
+        "component_count": len(comp_sizes),
+        "top_component_faces": sorted(comp_sizes.values(), reverse=True)[:8],
+        "high_feature_vert_fraction": round(high_feat_frac, 4),
+        "segments": seg_info,
+    }
+    sym = {
+        "axis": "X",
+        "center_x": round(cx, 5),
+        "sample_count": int(len(pts)),
+        "p90_dist_m": round(p90_dist, 5),
+        "p98_dist_m": round(p98_dist, 5),
+        "mean_dist_m": round(mean_dist, 5),
+        "p90_dist_norm": round(p90_norm, 5),
+        "p98_dist_norm": round(p98_norm, 5),
+        "mean_dist_norm": round(mean_norm, 5),
+        "outlier_frac": round(outlier_frac, 4),
+        "symmetry_score": round(symmetry_score, 4),
+        "is_symmetric": is_symmetric,
+    }
+    return geo, sym
+
+
 def carve_thin_leg_bridge(obj: bpy.types.Object, height: float) -> bool:
     """If a thin AI web fuses the legs below 26% height, delete faces in |x| < 0.008*h."""
     me = obj.data
@@ -507,25 +720,20 @@ def solidify_hollow_shell(
     clean: bpy.types.Object,
     voxel_size: float,
     min_leg_gap: float = 0.0,
+    asset_type: str = "humanoid",
 ) -> dict:
-    """Detect and solidify hollow/double-walled AI meshes using 2D Z-slice + 3D voxel flood-fill.
+    """Detect and solidify hollow/double-walled AI meshes without inflating thin geometry or plugging open concavities.
 
-    Raw AI 3D meshes often have open bottoms or thin double-walled shells (4-10mm thick), which
-    causes OpenVDB voxel_remesh to build an invisible interior cavity wall. That wastes ~50% of
-    the mobile triangle budget on interior walls, causes pitch-black AO, and breaks outward-normal QA.
-    If the filled solid volume exceeds the current mesh volume by >= 15%, replace `clean` with
-    the exact single-walled solid outer hull!
+    - For humanoids: 2D Z-slice + 3D flood-fill seals unclosed soles/double-walled AI shells.
+    - For non-humanoids (props/vehicles/weapons/creatures): strictly 3D flood-fill without
+      dilation or 2D slice cupping, so open undersides (helmets, bowls, cars) and thin spikes
+      / blades are preserved intact.
     """
     bm_vol = bmesh.new()
     bm_vol.from_mesh(clean.data)
     bm_vol.normal_update()
     vol_before = float(abs(bm_vol.calc_volume(signed=True)))
     bm_vol.free()
-
-    # Choose grid resolution small enough to preserve inner-leg gap after 1-voxel closing
-    vs = max(voxel_size, 0.004)
-    if min_leg_gap > 0.0:
-        vs = min(vs, max(min_leg_gap * 0.25, 0.0035))
 
     n = len(clean.data.vertices)
     if n < 16:
@@ -535,44 +743,66 @@ def solidify_hollow_shell(
     clean.data.vertices.foreach_get("co", co)
     co = co.reshape(n, 3)
 
-    bmin = co.min(axis=0) - vs * 2.0
-    bmax = co.max(axis=0) + vs * 2.0
+    bmin_raw = co.min(axis=0)
+    bmax_raw = co.max(axis=0)
+    max_dim = float(np.max(bmax_raw - bmin_raw))
+
+    # Scale-proportional voxel size (no hardcoded 4mm floor that bloats small toys or thin blades)
+    humanoid_mode = is_humanoid_type(asset_type)
+    vs = max(voxel_size, max_dim * (0.0024 if humanoid_mode else 0.0020))
+    if humanoid_mode and min_leg_gap > 0.0:
+        vs = min(vs, max(min_leg_gap * 0.25, max_dim * 0.0020))
+
+    bmin = bmin_raw - vs * 2.0
+    bmax = bmax_raw + vs * 2.0
     shape = np.ceil((bmax - bmin) / vs).astype(int) + 1
     # Guard RAM for giant props: cap max dimension at 360 voxels
     max_dim_vox = int(shape.max())
     if max_dim_vox > 360:
         vs = vs * (max_dim_vox / 360.0)
-        bmin = co.min(axis=0) - vs * 2.0
-        bmax = co.max(axis=0) + vs * 2.0
+        bmin = bmin_raw - vs * 2.0
+        bmax = bmax_raw + vs * 2.0
         shape = np.ceil((bmax - bmin) / vs).astype(int) + 1
 
     grid = np.zeros(shape, dtype=bool)
     idx = np.clip(np.rint((co - bmin) / vs).astype(int), 0, shape - 1)
     grid[idx[:, 0], idx[:, 1], idx[:, 2]] = True
 
-    # Seal 1-voxel discretization gaps -> fill every horizontal Z-slice + 3D cavities -> erode back
-    grid_d = ndimage.binary_dilation(grid, iterations=1)
-    solid = np.empty_like(grid_d)
-    for k in range(shape[2]):
-        solid[:, :, k] = ndimage.binary_fill_holes(grid_d[:, :, k])
-    solid = ndimage.binary_fill_holes(solid)
-    solid = ndimage.binary_erosion(solid, iterations=1)
+    if humanoid_mode:
+        # Seal 1-voxel discretization gaps -> fill every horizontal Z-slice + 3D cavities -> erode back
+        grid_d = ndimage.binary_dilation(grid, iterations=1)
+        solid = np.empty_like(grid_d)
+        for k in range(shape[2]):
+            solid[:, :, k] = ndimage.binary_fill_holes(grid_d[:, :, k])
+        solid = ndimage.binary_fill_holes(solid)
+        solid = ndimage.binary_erosion(solid, iterations=1)
+    else:
+        # Non-humanoids: only fill genuinely enclosed 3D interior pockets without outer inflation
+        solid = ndimage.binary_fill_holes(grid)
 
     solid_vol = float(solid.sum()) * (vs ** 3)
-    if vol_before > 1e-6 and solid_vol < vol_before * 1.15:
+    if vol_before > 1e-9 and solid_vol < vol_before * 1.15:
         return {
             "solidified": False,
             "vol_before": round(vol_before, 5),
             "vol_solid_est": round(solid_vol, 5),
             "vol_after": round(vol_before, 5),
         }
+    if not humanoid_mode and vol_before > 1e-9 and solid_vol > vol_before * 4.5:
+        return {
+            "solidified": False,
+            "skipped_reason": "open_concavity_guard",
+            "vol_before": round(vol_before, 5),
+            "vol_solid_est": round(solid_vol, 5),
+            "vol_after": round(vol_before, 5),
+        }
 
-    # Keep only significant solid components (>= 1% of largest solid component)
+    # Keep only significant solid components (>= 0.3% of largest solid component)
     lbl, n_c = ndimage.label(solid)
     if n_c > 1:
         sizes = np.bincount(lbl.ravel())
         sizes[0] = 0
-        keep = sizes >= max(sizes.max() * 0.01, 50)
+        keep = sizes >= max(sizes.max() * 0.003, 30)
         solid = keep[lbl]
 
     # Vectorized extraction of exact exterior voxel boundary quads (100% outward-facing)
@@ -667,7 +897,7 @@ def solidify_hollow_shell(
 
     clean.data.remesh_voxel_size = float(max(voxel_size, vs))
     clean.data.remesh_voxel_adaptivity = 0.0
-    clean.data.use_remesh_fix_poles = True
+    clean.data.use_remesh_fix_poles = False
     bpy.ops.object.voxel_remesh()
 
     bm_after = bmesh.new()
@@ -690,6 +920,8 @@ def build_clean_manifold(
     carve_leg_bridge: bool = False,
     height: float = 1.65,
     min_leg_gap: float = 0.0,
+    preserve_origin: bool = False,
+    asset_type: str = "humanoid",
 ) -> tuple[bpy.types.Object, dict]:
     """Create watertight voxel-remeshed manifold shell `Clean_Manifold`."""
     clean = source_obj.copy()
@@ -713,22 +945,78 @@ def build_clean_manifold(
     if carve_leg_bridge:
         carve_thin_leg_bridge(clean, height)
 
-    # Voxel remesh for watertight manifoldness
+    # Thicken open 0-thickness non-humanoid shells (e.g. helmets, bowls, shrouds) inward BEFORE
+    # voxelizing so OpenVDB builds a clean solid wall instead of a paper-thin double-walled wafer
+    if not is_humanoid_type(asset_type):
+        bm_chk = bmesh.new()
+        bm_chk.from_mesh(clean.data)
+        bdry_cnt = sum(1 for e in bm_chk.edges if len(e.link_faces) == 1)
+        tot_e = max(len(bm_chk.edges), 1)
+        bm_chk.free()
+        if bdry_cnt > 0 and (bdry_cnt / tot_e) >= 0.005:
+            max_dim_c = max(float(max(clean.dimensions)), 1e-4)
+            pre_dims = np.array(clean.dimensions, dtype=np.float64)
+            pre_sol_data = clean.data.copy()
+            sol_mod = clean.modifiers.new("Forge3D_ThinShellSolidify", "SOLIDIFY")
+            sol_mod.thickness = max(float(voxel_size) * 3.5, max_dim_c * 0.012)
+            sol_mod.offset = -1.0
+            sol_mod.use_even_offset = False
+            sol_mod.thickness_clamp = 2.0
+            bpy.ops.object.modifier_apply(modifier=sol_mod.name)
+            bpy.context.view_layer.update()
+            post_dims = np.array(clean.dimensions, dtype=np.float64)
+            if np.any(post_dims > pre_dims * 1.05 + 0.02):
+                old_sol = clean.data
+                clean.data = pre_sol_data
+                bpy.data.meshes.remove(old_sol)
+            else:
+                bpy.data.meshes.remove(pre_sol_data)
+
+    # Voxel remesh for watertight manifoldness (use_remesh_fix_poles=False prevents non-manifold edges on thin shells)
+    pre_vox_data = clean.data.copy()
     clean.data.remesh_voxel_size = float(voxel_size)
     clean.data.remesh_voxel_adaptivity = 0.0
-    clean.data.use_remesh_fix_poles = True
+    clean.data.use_remesh_fix_poles = False
     bpy.ops.object.voxel_remesh()
 
-    # Detect & eliminate hollow double-walled AI cavities (guarantees 100% solid single outer hull!)
-    solidify_info = solidify_hollow_shell(clean, voxel_size=voxel_size, min_leg_gap=min_leg_gap)
+    # Cap excessive OpenVDB surface density while protecting humanoid leg/ankle gaps
+    poly_cap = 140000 if is_humanoid_type(asset_type) else 85000
+    target_polys = 110000.0 if is_humanoid_type(asset_type) else 60000.0
+    if len(clean.data.polygons) > poly_cap:
+        scale_v = math.sqrt(len(clean.data.polygons) / target_polys)
+        new_vox = float(voxel_size) * scale_v
+        if is_humanoid_type(asset_type) and min_leg_gap > 0.0:
+            max_d_c = max(float(max(clean.dimensions)), 1e-4)
+            new_vox = min(new_vox, max(min_leg_gap * 0.30, max_d_c * 0.0020))
+        if new_vox > float(voxel_size) * 1.05:
+            voxel_size = new_vox
+            old_d = clean.data
+            clean.data = pre_vox_data
+            bpy.data.meshes.remove(old_d)
+            clean.data.remesh_voxel_size = float(voxel_size)
+            clean.data.remesh_voxel_adaptivity = 0.0
+            clean.data.use_remesh_fix_poles = False
+            bpy.ops.object.voxel_remesh()
+        else:
+            bpy.data.meshes.remove(pre_vox_data)
+    else:
+        bpy.data.meshes.remove(pre_vox_data)
 
-    # Post-voxel cleanup: weld, delete tiny specks, remove degenerate faces, ensure outward normals
+    # Detect & eliminate hollow double-walled AI cavities without inflating thin/open geometry
+    solidify_info = solidify_hollow_shell(
+        clean, voxel_size=voxel_size, min_leg_gap=min_leg_gap, asset_type=asset_type
+    )
+
+    # Post-voxel cleanup: only weld if needed (calling remove_doubles on thin voxel walls creates multi-face edges!),
+    # delete tiny specks, ensure outward normals
     bm = bmesh.new()
     bm.from_mesh(clean.data)
-    bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=1e-6)
-    bmesh.ops.dissolve_degenerate(bm, dist=1e-6, edges=bm.edges)
+    bm.edges.ensure_lookup_table()
+    if any(not e.is_manifold for e in bm.edges) or any(len(v.link_faces) == 0 for v in bm.verts):
+        bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=1e-6)
+        bmesh.ops.dissolve_degenerate(bm, dist=1e-6, edges=bm.edges)
 
-    # Remove tiny disconnected voxel specks (< 1% of face count)
+    # Remove only tiny disconnected voxel specks (< 0.2% of total face count), keeping real multi-part shells
     bm.faces.ensure_lookup_table()
     visited = [False] * len(bm.faces)
     islands = []
@@ -749,37 +1037,88 @@ def build_clean_manifold(
         islands.append(comp)
     if len(islands) > 1:
         islands.sort(key=len, reverse=True)
-        min_keep = max(int(len(islands[0]) * 0.01), 16)
+        total_f = len(bm.faces)
+        min_keep = max(int(total_f * 0.002), 12)
         drop_faces = [f for isl in islands[1:] if len(isl) < min_keep for f in isl]
         if drop_faces:
             bmesh.ops.delete(bm, geom=drop_faces, context="FACES")
 
-    # Delete any loose edges/verts
-    loose_e = [e for e in bm.edges if not e.link_faces]
-    if loose_e:
-        bmesh.ops.delete(bm, geom=loose_e, context="EDGES")
-    loose_v = [v for v in bm.verts if not v.link_faces]
-    if loose_v:
-        bmesh.ops.delete(bm, geom=loose_v, context="VERTS")
+    # Delete any loose edges/verts and heal any rare post-voxel non-manifold edges
+    for _ in range(8):
+        loose_e = [e for e in bm.edges if not e.link_faces]
+        if loose_e:
+            bmesh.ops.delete(bm, geom=loose_e, context="EDGES")
+        loose_v = [v for v in bm.verts if not v.link_faces]
+        if loose_v:
+            bmesh.ops.delete(bm, geom=loose_v, context="VERTS")
+        multi_e = [e for e in bm.edges if len(e.link_faces) > 2]
+        if multi_e:
+            fins = {
+                min(e.link_faces, key=lambda f: f.calc_area())
+                for e in multi_e
+            }
+            bmesh.ops.delete(bm, geom=list(fins), context="FACES")
+            continue
+        bdry_e = [e for e in bm.edges if len(e.link_faces) == 1]
+        if bdry_e:
+            try:
+                res = bmesh.ops.holes_fill(bm, edges=bdry_e, sides=0)
+                if res.get("faces"):
+                    bmesh.ops.triangulate(bm, faces=res["faces"])
+                    continue
+            except Exception:
+                pass
+            stubs = [f for f in bm.faces if any(len(fe.link_faces) == 1 for fe in f.edges)]
+            if stubs and len(stubs) < max(len(bm.faces) // 4, 16):
+                bmesh.ops.delete(bm, geom=stubs, context="FACES")
+                continue
+        break
 
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    # Orient every closed contiguous manifold shell outward using exact signed volume
+    bm.faces.ensure_lookup_table()
+    bm.edges.ensure_lookup_table()
+    vis_o = set()
+    for seed in bm.faces:
+        if seed.index in vis_o:
+            continue
+        comp_o = []
+        q_o = deque([seed])
+        vis_o.add(seed.index)
+        while q_o:
+            cf = q_o.popleft()
+            comp_o.append(cf)
+            for ce in cf.edges:
+                for nf in ce.link_faces:
+                    if nf.index not in vis_o:
+                        vis_o.add(nf.index)
+                        q_o.append(nf)
+        edges_o = {ce for cf in comp_o for ce in cf.edges}
+        if edges_o and all(ce.is_manifold and ce.is_contiguous for ce in edges_o):
+            sv = 0.0
+            for cf in comp_o:
+                vs_c = [v.co for v in cf.verts]
+                for ii in range(1, len(vs_c) - 1):
+                    sv += vs_c[0].dot(vs_c[ii].cross(vs_c[ii + 1])) / 6.0
+            if sv < 0.0:
+                bmesh.ops.reverse_faces(bm, faces=comp_o)
     bm.to_mesh(clean.data)
     bm.free()
     clean.data.update()
 
-    # Re-ground & center Clean_Manifold (voxel remesh can shift min Z by ~half a voxel)
-    # Keep exact scale matching Source_High height so bake alignment stays sub-millimeter!
-    co = np.empty(len(clean.data.vertices) * 3, dtype=np.float64)
-    clean.data.vertices.foreach_get("co", co)
-    co = co.reshape(-1, 3)
-    z_shift = float(co[:, 2].min())
-    cx_shift = 0.5 * float(co[:, 0].min() + co[:, 0].max())
-    cy_shift = 0.5 * float(co[:, 1].min() + co[:, 1].max())
-    co[:, 0] -= cx_shift
-    co[:, 1] -= cy_shift
-    co[:, 2] -= z_shift
-    clean.data.vertices.foreach_set("co", co.ravel().astype(np.float32))
-    clean.data.update()
+    # Re-ground & center Clean_Manifold unless --preserve-origin keeps modular alignment with Source_High
+    if not preserve_origin:
+        co = np.empty(len(clean.data.vertices) * 3, dtype=np.float64)
+        clean.data.vertices.foreach_get("co", co)
+        co = co.reshape(-1, 3)
+        z_shift = float(co[:, 2].min())
+        cx_shift = 0.5 * float(co[:, 0].min() + co[:, 0].max())
+        cy_shift = 0.5 * float(co[:, 1].min() + co[:, 1].max())
+        co[:, 0] -= cx_shift
+        co[:, 1] -= cy_shift
+        co[:, 2] -= z_shift
+        clean.data.vertices.foreach_set("co", co.ravel().astype(np.float32))
+        clean.data.update()
     clean.matrix_world = mathutils.Matrix.Identity(4)
 
     # Shift Source_High by the same tiny delta? No: Source_High is already grounded at Z=0,
@@ -800,29 +1139,60 @@ def main() -> int:
     bpy.ops.wm.read_factory_settings(use_empty=True)
     import_model(in_path)
 
-    # Remove non-mesh objects (cameras, lights, empties, armatures after baking visual mesh)
-    meshes = [o for o in bpy.data.objects if o.type == "MESH" and not o.hide_viewport]
+    # Restore imported armatures to their neutral REST/bind pose before freezing geometry
+    switched_rest = False
+    for arm in bpy.data.objects:
+        if arm.type == "ARMATURE" and getattr(arm, "data", None) is not None:
+            if getattr(arm.data, "pose_position", "POSE") != "REST":
+                arm.data.pose_position = "REST"
+                switched_rest = True
+    if switched_rest:
+        bpy.context.view_layer.update()
+
+    # Exclude armature bone custom-shape widget meshes & objects outside active view layer
+    bone_shape_objs = {
+        pb.custom_shape
+        for arm in bpy.data.objects
+        if arm.type == "ARMATURE" and arm.pose
+        for pb in arm.pose.bones
+        if pb.custom_shape is not None
+    }
+    vl_objs = set(bpy.context.view_layer.objects)
+    meshes = [
+        o for o in bpy.data.objects
+        if o.type == "MESH" and not o.hide_viewport and o in vl_objs and o not in bone_shape_objs
+    ]
     if not meshes:
         raise RuntimeError(f"No visible mesh objects found in {in_path}")
 
-    # Convert each mesh cleanly (apply modifiers / parent transforms)
-    bpy.ops.object.select_all(action="DESELECT")
+    # Convert each mesh cleanly (strip shape keys, clear parent, apply modifiers)
+    converted_meshes: list[bpy.types.Object] = []
     for o in meshes:
+        if getattr(o.data, "shape_keys", None) is not None:
+            o.shape_key_clear()
+        bpy.ops.object.select_all(action="DESELECT")
         bpy.context.view_layer.objects.active = o
         o.select_set(True)
         bpy.ops.object.parent_clear(type="CLEAR_KEEP_TRANSFORM")
-        # Convert evaluates modifiers if any exist
         if o.modifiers:
             bpy.ops.object.convert(target="MESH")
-        o.select_set(False)
+        cur_active = bpy.context.view_layer.objects.active
+        converted_meshes.append(cur_active if (cur_active and cur_active.type == "MESH") else o)
+    meshes = converted_meshes
 
-    # Delete all non-mesh objects
+    # Delete all non-mesh objects, widget meshes, and leftover shape-key datablocks
+    keep_mesh_set = set(meshes)
     for o in list(bpy.data.objects):
-        if o.type != "MESH" or o not in meshes:
+        if o.type != "MESH" or o not in keep_mesh_set:
             bpy.data.objects.remove(o, do_unlink=True)
+    for sk in list(bpy.data.shape_keys):
+        if sk.users == 0:
+            bpy.data.shape_keys.remove(sk)
 
     # Unify UV layer name across meshes before joining so UVs don't vanish
     for o in meshes:
+        if getattr(o.data, "shape_keys", None) is not None:
+            o.shape_key_clear()
         if o.data.uv_layers:
             o.data.uv_layers[0].name = "UVMap"
             o.data.uv_layers.active_index = 0
@@ -838,6 +1208,8 @@ def main() -> int:
     source_obj = bpy.context.view_layer.objects.active
     source_obj.name = "Source_High"
     source_obj.data.name = "Source_High_Mesh"
+    if getattr(source_obj.data, "shape_keys", None) is not None:
+        source_obj.shape_key_clear()
 
     raw_stats = mesh_stats(source_obj)
 
@@ -860,21 +1232,27 @@ def main() -> int:
     final_height = float(dims[2])
     max_dim = float(np.max(dims))
 
-    # Measure welded source quality (so Stage 2 knows if input is already clean low-poly)
+    # Measure welded source quality read-only (never mutate Source_High normals/topology!)
     bm_chk = bmesh.new()
     bm_chk.from_mesh(source_obj.data)
-    bmesh.ops.remove_doubles(bm_chk, verts=bm_chk.verts, dist=1e-5)
+    bmesh.ops.remove_doubles(bm_chk, verts=bm_chk.verts, dist=1e-6)
     welded_nm = sum(1 for e in bm_chk.edges if not e.is_manifold)
     welded_tris = sum(max(len(f.verts) - 2, 1) for f in bm_chk.faces)
+    merged_source_doubles = False
     bm_chk.free()
 
-    # Limb separation analysis for humanoids
+    # Stage 2 generic measurement & symmetry detection + humanoid limb analysis when applicable
+    geo_info, sym_info = analyze_geometry_and_symmetry(source_obj, args.asset_type)
     limb_info = analyze_limbs(source_obj) if is_humanoid_type(args.asset_type) else {}
 
-    # Compute adaptive voxel size that never fuses separated legs
+    # Compute aspect-aware adaptive voxel size that never fuses legs or bloats thin weapons/details
+    sorted_dims = sorted(float(d) for d in dims)
+    mid_dim = sorted_dims[1]
     base_voxel = max_dim * args.voxel_fraction
+    if mid_dim < 0.45 * max_dim:
+        base_voxel = min(base_voxel, max(mid_dim * 0.015, max_dim * 0.0015))
     if limb_info.get("legs_separated") and limb_info.get("min_leg_gap_m", 0.0) > 0.0:
-        safe_voxel = max(limb_info["min_leg_gap_m"] * 0.30, max_dim * 0.0025)
+        safe_voxel = max(limb_info["min_leg_gap_m"] * 0.30, max_dim * 0.0020)
         voxel_size = min(base_voxel, safe_voxel)
     else:
         voxel_size = base_voxel
@@ -886,6 +1264,8 @@ def main() -> int:
         carve_leg_bridge=carve_bridge,
         height=final_height,
         min_leg_gap=float(limb_info.get("min_leg_gap_m", 0.0)),
+        preserve_origin=args.preserve_origin,
+        asset_type=args.asset_type,
     )
 
     # Re-verify limb separation on Clean_Manifold
@@ -899,11 +1279,16 @@ def main() -> int:
     sc["forge3d_source_welded_nm_edges"] = welded_nm
     sc["forge3d_pivot_mode"] = args.pivot
     sc["forge3d_preserve_origin"] = bool(args.preserve_origin)
+    sc["forge3d_symmetry_score"] = float(sym_info["symmetry_score"])
+    sc["forge3d_is_symmetric"] = bool(sym_info["is_symmetric"])
+    sc["forge3d_bbox_dims"] = json.dumps(geo_info["dimensions"])
+    sc["forge3d_component_count"] = int(geo_info["component_count"])
     if clean_limb_info:
         sc["forge3d_neck_z"] = float(clean_limb_info["neck_z"])
         sc["forge3d_crotch_z"] = float(clean_limb_info["crotch_z"])
         sc["forge3d_armpit_z"] = float(clean_limb_info["armpit_z"])
         sc["forge3d_shoulder_z"] = float(clean_limb_info["shoulder_z"])
+        sc["forge3d_min_leg_gap"] = float(clean_limb_info.get("min_leg_gap_m", 0.0))
 
     source_stats = mesh_stats(source_obj)
     clean_stats = mesh_stats(clean_obj)
@@ -933,9 +1318,12 @@ def main() -> int:
         "facing": facing_info,
         "source_welded_tris": welded_tris,
         "source_welded_non_manifold_edges": welded_nm,
+        "merged_source_doubles": merged_source_doubles,
         "raw_stats": raw_stats,
         "source_high_stats": source_stats,
         "clean_manifold_stats": clean_stats,
+        "geometry_analysis": geo_info,
+        "symmetry": sym_info,
         "limb_analysis_source": limb_info,
         "limb_analysis_clean": clean_limb_info,
         "solidify": solidify_info,

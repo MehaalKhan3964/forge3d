@@ -1,0 +1,167 @@
+{
+  "version": "1.0.0",
+  "description": "Forge3D standard modular character slots, bone-mask rules, LOD budgets, and Unity ModularSlot mapping.",
+  "core_bones_count": 22,
+  "finger_bones_count": 6,
+  "stylized_max_bones": 28,
+  "finger_bones": [
+    "LeftThumbProximal",
+    "LeftIndexProximal",
+    "LeftMiddleProximal",
+    "RightThumbProximal",
+    "RightIndexProximal",
+    "RightMiddleProximal"
+  ],
+  "slots": {
+    "body_base": {
+      "unity_modular_slot": "Head",
+      "pipeline_type": "hero",
+      "preserve_origin": false,
+      "lod_budgets": {
+        "lod0_max_tris": 2800,
+        "lod1_max_tris": 1400,
+        "lod2_max_tris": 700
+      },
+      "allowed_bones": [
+        "Hips", "Spine", "Chest", "UpperChest", "Neck", "Head",
+        "LeftShoulder", "LeftUpperArm", "LeftLowerArm", "LeftHand",
+        "RightShoulder", "RightUpperArm", "RightLowerArm", "RightHand",
+        "LeftUpperLeg", "LeftLowerLeg", "LeftFoot", "LeftToes",
+        "RightUpperLeg", "RightLowerLeg", "RightFoot", "RightToes"
+      ],
+      "forbidden_bones": [],
+      "rig_rule": "full_humanoid"
+    },
+    "hair": {
+      "unity_modular_slot": "Hair",
+      "pipeline_type": "clothes",
+      "preserve_origin": true,
+      "lod_budgets": {
+        "lod0_max_tris": 900,
+        "lod1_max_tris": 500,
+        "lod2_max_tris": 260
+      },
+      "allowed_bones": ["Head"],
+      "forbidden_bones": [
+        "Hips", "Spine", "Chest", "UpperChest", "Neck",
+        "LeftShoulder", "LeftUpperArm", "LeftLowerArm", "LeftHand",
+        "RightShoulder", "RightUpperArm", "RightLowerArm", "RightHand",
+        "LeftUpperLeg", "LeftLowerLeg", "LeftFoot", "LeftToes",
+        "RightUpperLeg", "RightLowerLeg", "RightFoot", "RightToes",
+        "LeftThumbProximal", "LeftIndexProximal", "LeftMiddleProximal",
+        "RightThumbProximal", "RightIndexProximal", "RightMiddleProximal"
+      ],
+      "rig_rule": "rigid_head_100"
+    },
+    "hands": {
+      "unity_modular_slot": "Hands",
+      "pipeline_type": "clothes",
+      "preserve_origin": true,
+      "lod_budgets": {
+        "lod0_max_tris": 900,
+        "lod1_max_tris": 520,
+        "lod2_max_tris": 280
+      },
+      "allowed_bones": [
+        "LeftLowerArm", "LeftHand", "LeftThumbProximal", "LeftIndexProximal", "LeftMiddleProximal",
+        "RightLowerArm", "RightHand", "RightThumbProximal", "RightIndexProximal", "RightMiddleProximal"
+      ],
+      "forbidden_bones": [
+        "Hips", "Spine", "Chest", "UpperChest", "Neck", "Head",
+        "LeftUpperLeg", "LeftLowerLeg", "LeftFoot", "LeftToes",
+        "RightUpperLeg", "RightLowerLeg", "RightFoot", "RightToes"
+      ],
+      "rig_rule": "geometric_finger_zones_lr"
+    },
+    "top": {
+      "unity_modular_slot": "Top",
+      "pipeline_type": "clothes",
+      "preserve_origin": true,
+      "lod_budgets": {
+        "lod0_max_tris": 1800,
+        "lod1_max_tris": 950,
+        "lod2_max_tris": 480
+      },
+      "allowed_bones": [
+        "Hips", "Spine", "Chest", "UpperChest", "Neck",
+        "LeftShoulder", "LeftUpperArm", "LeftLowerArm", "LeftHand",
+        "RightShoulder", "RightUpperArm", "RightLowerArm", "RightHand"
+      ],
+      "forbidden_bones": [
+        "Head",
+        "LeftUpperLeg", "LeftLowerLeg", "LeftFoot", "LeftToes",
+        "RightUpperLeg", "RightLowerLeg", "RightFoot", "RightToes",
+        "LeftThumbProximal", "LeftIndexProximal", "LeftMiddleProximal",
+        "RightThumbProximal", "RightIndexProximal", "RightMiddleProximal"
+      ],
+      "rig_rule": "strip_legs_feet_head"
+    },
+    "bottom": {
+      "unity_modular_slot": "Bottom",
+      "pipeline_type": "clothes",
+      "preserve_origin": true,
+      "lod_budgets": {
+        "lod0_max_tris": 1400,
+        "lod1_max_tris": 750,
+        "lod2_max_tris": 380
+      },
+      "allowed_bones": [
+        "Hips", "Spine",
+        "LeftUpperLeg", "LeftLowerLeg", "LeftFoot",
+        "RightUpperLeg", "RightLowerLeg", "RightFoot"
+      ],
+      "forbidden_bones": [
+        "Chest", "UpperChest", "Neck", "Head",
+        "LeftShoulder", "LeftUpperArm", "LeftLowerArm", "LeftHand",
+        "RightShoulder", "RightUpperArm", "RightLowerArm", "RightHand",
+        "LeftThumbProximal", "LeftIndexProximal", "LeftMiddleProximal",
+        "RightThumbProximal", "RightIndexProximal", "RightMiddleProximal"
+      ],
+      "rig_rule": "strict_lr_leg_isolation"
+    },
+    "shoes": {
+      "unity_modular_slot": "Shoes",
+      "pipeline_type": "clothes",
+      "preserve_origin": true,
+      "lod_budgets": {
+        "lod0_max_tris": 1200,
+        "lod1_max_tris": 650,
+        "lod2_max_tris": 340
+      },
+      "allowed_bones": [
+        "LeftLowerLeg", "LeftFoot", "LeftToes",
+        "RightLowerLeg", "RightFoot", "RightToes"
+      ],
+      "forbidden_bones": [
+        "Hips", "Spine", "Chest", "UpperChest", "Neck", "Head",
+        "LeftShoulder", "LeftUpperArm", "LeftLowerArm", "LeftHand",
+        "RightShoulder", "RightUpperArm", "RightLowerArm", "RightHand",
+        "LeftUpperLeg", "RightUpperLeg",
+        "LeftThumbProximal", "LeftIndexProximal", "LeftMiddleProximal",
+        "RightThumbProximal", "RightIndexProximal", "RightMiddleProximal"
+      ],
+      "rig_rule": "lr_foot_toes_ball_blend"
+    },
+    "accessory": {
+      "unity_modular_slot": "Accessory",
+      "pipeline_type": "clothes",
+      "preserve_origin": true,
+      "lod_budgets": {
+        "lod0_max_tris": 1000,
+        "lod1_max_tris": 520,
+        "lod2_max_tris": 280
+      },
+      "allowed_bones": ["Hips", "Spine", "Chest", "UpperChest"],
+      "forbidden_bones": [
+        "Neck", "Head",
+        "LeftShoulder", "LeftUpperArm", "LeftLowerArm", "LeftHand",
+        "RightShoulder", "RightUpperArm", "RightLowerArm", "RightHand",
+        "LeftUpperLeg", "LeftLowerLeg", "LeftFoot", "LeftToes",
+        "RightUpperLeg", "RightLowerLeg", "RightFoot", "RightToes",
+        "LeftThumbProximal", "LeftIndexProximal", "LeftMiddleProximal",
+        "RightThumbProximal", "RightIndexProximal", "RightMiddleProximal"
+      ],
+      "rig_rule": "strap_torso_pouch_rigid_centroid"
+    }
+  }
+}

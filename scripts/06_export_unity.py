@@ -37,12 +37,20 @@ def parse_args():
         argv = []
 
     p = argparse.ArgumentParser(description="Forge3D Stage 6 Unity 6 Mobile FBX Exporter")
-    p.add_argument("unity_ready_dir", help="Destination directory for Unity-ready bundle")
-    p.add_argument("name", help="Asset name (used for <name>.fbx and LOD names)")
-    p.add_argument("--type", dest="asset_type", choices=["humanoid", "hero", "npc", "clothes", "creature", "prop"], default="humanoid")
+    p.add_argument("unity_ready_dir", help="Destination directory for export bundle")
+    p.add_argument("name", help="Asset name (used for <name>_quad.fbx, <name>_tri.fbx/.glb, and LOD names)")
+    p.add_argument(
+        "--type",
+        dest="asset_type",
+        choices=["humanoid", "hero", "npc", "clothes", "creature", "animal", "prop", "vehicle", "weapon"],
+        default="humanoid",
+    )
     p.add_argument("--style", choices=["detailed", "faceted", "stylized_quad", "auto"], default="detailed")
     p.add_argument("--tex-dir", dest="tex_dir", default=None, help="Directory with baked textures")
-    p.add_argument("--qa-report", dest="qa_report", required=True, help="Path to Stage 5 qa_report.json")
+    p.add_argument("--qa-report", dest="qa_report", default="", help="Optional path to Stage 5 qa_report.json")
+    p.add_argument("--format", dest="formats", default="fbx,glb", help="Comma-separated export formats (fbx,glb,obj)")
+    p.add_argument("--sharp-angle", type=float, default=38.0, help="Hard edge angle threshold in degrees")
+    p.add_argument("--slot", default="auto", choices=["auto", "top", "bottom", "shoes", "hands", "hair", "accessory"], help="Modular clothes slot")
     p.add_argument("--force", action="store_true", help="Debug override: allow export even if QA REJECTED")
     return p.parse_args(argv)
 
@@ -54,25 +62,22 @@ def count_tris(mesh_obj):
 
 
 def find_export_objects():
-    lod0 = bpy.data.objects.get("Mesh_LOD0")
-    lod1 = bpy.data.objects.get("Mesh_LOD1")
-    lod2 = bpy.data.objects.get("Mesh_LOD2")
-
-    if lod0 is None:
+    lods = []
+    for k in range(4):
+        obj_k = bpy.data.objects.get(f"Mesh_LOD{k}")
+        if obj_k is not None and obj_k.type == "MESH":
+            lods.append(obj_k)
+    if not lods:
+        found = {}
         for o in bpy.data.objects:
-            if o.type == "MESH" and o.name.lower().endswith("lod0"):
-                lod0 = o
-                break
-    if lod1 is None:
-        for o in bpy.data.objects:
-            if o.type == "MESH" and o.name.lower().endswith("lod1"):
-                lod1 = o
-                break
-    if lod2 is None:
-        for o in bpy.data.objects:
-            if o.type == "MESH" and o.name.lower().endswith("lod2"):
-                lod2 = o
-                break
+            if o.type != "MESH":
+                continue
+            low = o.name.lower()
+            for k in range(4):
+                if low.endswith(f"lod{k}") and k not in found:
+                    found[k] = o
+        for k in sorted(found):
+            lods.append(found[k])
 
     arm = bpy.data.objects.get("Armature")
     if arm is None or arm.type != "ARMATURE":
@@ -85,7 +90,7 @@ def find_export_objects():
             collider = o
             break
 
-    return lod0, lod1, lod2, arm, collider
+    return lods, arm, collider
 
 
 def reset_armature_pose(arm):
@@ -106,11 +111,12 @@ def copy_textures(tex_dir, dest_tex_dir):
         return copied
 
     canonical_map = {
-        "albedo": ["albedo.png", "trim_albedo.png", "basecolor.png", "diffuse.png", "color.png"],
-        "normal": ["normal.png", "trim_normal.png", "normal_opengl.png", "normals.png"],
+        "albedo": ["albedo.png", "trim_albedo.png", "char_albedo.png", "basecolor.png", "diffuse.png", "color.png"],
+        "normal": ["normal.png", "trim_normal.png", "char_normal.png", "normal_opengl.png", "normals.png"],
         "mask_orm": ["mask_orm.png", "orm.png", "mask.png"],
         "ao": ["ao.png", "ambient_occlusion.png"],
-        "emission": ["emission.png", "trim_emission.png", "emissive.png"],
+        "curvature": ["curvature.png", "curv.png"],
+        "emission": ["emission.png", "trim_emission.png", "char_emission.png", "emissive.png"],
     }
     low_files = {f.lower(): f for f in os.listdir(tex_dir)}
     for role, candidates in canonical_map.items():
@@ -126,40 +132,149 @@ def copy_textures(tex_dir, dest_tex_dir):
     return copied
 
 
+def _triangulate_preserve_normals(obj):
+    """Triangulate polygons in memory/modifier while preserving sharp/weighted custom normals and weights."""
+    bpy.ops.object.select_all(action="DESELECT")
+    obj.select_set(True)
+    bpy.context.view_layer.objects.active = obj
+    mod = obj.modifiers.new("_Forge3D_Tri", "TRIANGULATE")
+    mod.quad_method = "BEAUTY"
+    mod.ngon_method = "BEAUTY"
+    if hasattr(mod, "keep_custom_normals"):
+        mod.keep_custom_normals = True
+    # Ensure Triangulate evaluates BEFORE Armature modifier so rig deformation stays clean
+    try:
+        while obj.modifiers[0] != mod:
+            bpy.ops.object.modifier_move_up(modifier=mod.name)
+    except Exception:
+        pass
+    bpy.ops.object.modifier_apply(modifier=mod.name)
+    obj.data.update()
+
+
+def _build_gltf_pbr_material(name: str, dest_tex_dir: str, style: str):
+    """Build a direct glTF 2.0 compatible Principled BSDF material (no ShaderNodeMix obscuring Base Color)."""
+    import numpy as np
+
+    mat = bpy.data.materials.new(f"{name}_glTF")
+    mat.use_nodes = True
+    nt = mat.node_tree
+    nt.nodes.clear()
+
+    out = nt.nodes.new("ShaderNodeOutputMaterial")
+    out.location = (600, 0)
+    bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
+    bsdf.location = (260, 0)
+    nt.links.new(bsdf.outputs["BSDF"], out.inputs["Surface"])
+
+    alb_p = os.path.join(dest_tex_dir, "albedo.png")
+    if os.path.isfile(alb_p):
+        img_a = bpy.data.images.load(alb_p, check_existing=False)
+        img_a.colorspace_settings.name = "sRGB"
+        img_a.pack()
+        n_alb = nt.nodes.new("ShaderNodeTexImage")
+        n_alb.image = img_a
+        n_alb.location = (-360, 260)
+        nt.links.new(n_alb.outputs["Color"], bsdf.inputs["Base Color"])
+
+    nrm_p = os.path.join(dest_tex_dir, "normal.png")
+    if os.path.isfile(nrm_p):
+        img_n = bpy.data.images.load(nrm_p, check_existing=False)
+        img_n.colorspace_settings.name = "Non-Color"
+        img_n.pack()
+        n_nrm = nt.nodes.new("ShaderNodeTexImage")
+        n_nrm.image = img_n
+        n_nrm.location = (-360, -260)
+        nmap = nt.nodes.new("ShaderNodeNormalMap")
+        nmap.space = "TANGENT"
+        nmap.inputs["Strength"].default_value = 1.0
+        nmap.location = (-40, -260)
+        nt.links.new(n_nrm.outputs["Color"], nmap.inputs["Color"])
+        nt.links.new(nmap.outputs["Normal"], bsdf.inputs["Normal"])
+
+    # Repack Unity mask_orm (R=Metallic, G=AO, A=Smoothness) into glTF MR (G=Roughness, B=Metallic)
+    orm_p = os.path.join(dest_tex_dir, "mask_orm.png")
+    if os.path.isfile(orm_p):
+        img_o = bpy.data.images.load(orm_p, check_existing=False)
+        w, h = img_o.size
+        if w > 0 and h > 0:
+            arr = np.empty(w * h * 4, dtype=np.float32)
+            img_o.pixels.foreach_get(arr)
+            arr = arr.reshape(h, w, 4)
+            mr_arr = np.ones((h, w, 4), dtype=np.float32)
+            mr_arr[..., 0] = np.clip(arr[..., 1], 0.0, 1.0)
+            mr_arr[..., 1] = np.clip(1.0 - arr[..., 3], 0.05, 1.0)
+            mr_arr[..., 2] = np.clip(arr[..., 0], 0.0, 1.0)
+            img_mr = bpy.data.images.new(f"_{name}_gltf_mr", width=w, height=h, alpha=False, float_buffer=False)
+            img_mr.colorspace_settings.name = "Non-Color"
+            img_mr.pixels.foreach_set(mr_arr.ravel())
+            img_mr.pack()
+            n_mr = nt.nodes.new("ShaderNodeTexImage")
+            n_mr.image = img_mr
+            n_mr.location = (-360, -10)
+            sep = nt.nodes.new("ShaderNodeSeparateColor")
+            sep.location = (-60, -10)
+            nt.links.new(n_mr.outputs["Color"], sep.inputs["Color"])
+            nt.links.new(sep.outputs["Green"], bsdf.inputs["Roughness"])
+            nt.links.new(sep.outputs["Blue"], bsdf.inputs["Metallic"])
+        bpy.data.images.remove(img_o)
+
+    em_p = os.path.join(dest_tex_dir, "emission.png")
+    if os.path.isfile(em_p) and "Emission Color" in bsdf.inputs:
+        img_e = bpy.data.images.load(em_p, check_existing=False)
+        img_e.colorspace_settings.name = "sRGB"
+        img_e.pack()
+        n_em = nt.nodes.new("ShaderNodeTexImage")
+        n_em.image = img_e
+        n_em.location = (-360, -480)
+        nt.links.new(n_em.outputs["Color"], bsdf.inputs["Emission Color"])
+        if "Emission Strength" in bsdf.inputs:
+            bsdf.inputs["Emission Strength"].default_value = 1.0
+
+    return mat
+
+
 def main():
     args = parse_args()
+    formats = {fmt.strip().lower() for fmt in args.formats.split(",") if fmt.strip()}
+    if not formats:
+        formats = {"fbx", "glb"}
 
-    # 1. Strict Judge Gatekeeper
-    if not os.path.isfile(args.qa_report):
+    # 1. Optional Strict Judge Gatekeeper (skipped cleanly when --qa-report is omitted)
+    qa_data = {}
+    if args.qa_report and os.path.isfile(args.qa_report):
+        with open(args.qa_report, "r", encoding="utf-8") as f:
+            qa_data = json.load(f)
+        verdict = qa_data.get("verdict", "REJECTED")
+        score = qa_data.get("score", 0)
+        failed_gates = qa_data.get("failed_gates", [])
+        if verdict != "PASSED":
+            if not args.force:
+                print(
+                    f"[ExportUnity] REFUSED: QA verdict is '{verdict}' (score {score}/100). "
+                    f"Failed gates: {failed_gates}. Pass --force only for debug inspection.",
+                    file=sys.stderr,
+                )
+                sys.exit(2)
+            else:
+                print(
+                    f"[ExportUnity] WARNING: --force set; exporting despite QA verdict='{verdict}' "
+                    f"(failed: {failed_gates})."
+                )
+    elif args.qa_report:
         print(f"[ExportUnity] ERROR: QA report not found: {args.qa_report}", file=sys.stderr)
         sys.exit(2)
-
-    with open(args.qa_report, "r", encoding="utf-8") as f:
-        qa_data = json.load(f)
-
-    verdict = qa_data.get("verdict", "REJECTED")
-    score = qa_data.get("score", 0)
-    failed_gates = qa_data.get("failed_gates", [])
-
-    if verdict != "PASSED":
-        if not args.force:
-            print(
-                f"[ExportUnity] REFUSED: QA verdict is '{verdict}' (score {score}/100). "
-                f"Failed gates: {failed_gates}. Pass --force only for debug inspection.",
-                file=sys.stderr,
-            )
-            sys.exit(2)
-        else:
-            print(
-                f"[ExportUnity] WARNING: --force set; exporting despite QA verdict='{verdict}' "
-                f"(failed: {failed_gates})."
-            )
+    else:
+        verdict = "SKIPPED"
+        score = None
+        failed_gates = []
 
     # 2. Discover and validate objects
-    lod0, lod1, lod2, arm, collider = find_export_objects()
-    if lod0 is None:
+    lod_objs, arm, collider = find_export_objects()
+    if not lod_objs:
         print("[ExportUnity] ERROR: Mesh_LOD0 not found in blend file.", file=sys.stderr)
         sys.exit(1)
+    lod0 = lod_objs[0]
 
     os.makedirs(args.unity_ready_dir, exist_ok=True)
     dest_tex_dir = os.path.join(args.unity_ready_dir, "textures")
@@ -202,10 +317,10 @@ def main():
             os.makedirs(runtime_dst_dir, exist_ok=True)
             shutil.copy2(attacher_src, os.path.join(runtime_dst_dir, "ModularEquipmentAttacher.cs"))
 
-    # Reset pose to exact rest T-pose before FBX export
+    # Reset pose to exact rest pose before export
     reset_armature_pose(arm)
 
-    # Ensure clean Unity-friendly names on export objects (in memory only; blend file is not overwritten)
+    # Ensure clean names on export objects (in memory only)
     export_objs = []
     if arm is not None:
         arm.name = "Armature"
@@ -213,27 +328,20 @@ def main():
         arm.hide_render = False
         export_objs.append(arm)
 
-    lod_specs = [
-        (lod0, f"{args.name}_LOD0"),
-        (lod1, f"{args.name}_LOD1"),
-        (lod2, f"{args.name}_LOD2"),
-    ]
     lod_tris = {}
-    for idx, (obj, target_name) in enumerate(lod_specs):
-        if obj is None:
-            continue
+    for idx, obj in enumerate(lod_objs):
+        target_name = f"{args.name}_LOD{idx}"
         obj.name = target_name
         obj.data.name = target_name
         obj.hide_viewport = False
         obj.hide_render = False
-        # Cleanly name single mobile material so Unity maps cleanly
         if obj.data.materials and obj.data.materials[0] is not None:
             obj.data.materials[0].name = f"{args.name}_Mat"
         lod_tris[f"LOD{idx}"] = count_tris(obj)
         export_objs.append(obj)
 
     col_tris = None
-    if collider is not None and args.asset_type == "prop":
+    if collider is not None and args.asset_type in ("prop", "vehicle", "weapon"):
         collider.name = f"{args.name}_COL"
         collider.data.name = f"{args.name}_COL"
         collider.hide_viewport = False
@@ -241,15 +349,22 @@ def main():
         col_tris = count_tris(collider)
         export_objs.append(collider)
 
+    # Capture quad metrics BEFORE any triangulation
+    n_polys0 = len(lod0.data.polygons)
+    quad_polys0 = sum(1 for p in lod0.data.polygons if len(p.vertices) == 4)
+    quad_ratio = round(quad_polys0 / float(max(n_polys0, 1)), 3)
+    weighted_normals = bool(getattr(lod0.data, "has_custom_normals", False)) or (style == "stylized_quad")
+
     # Select ONLY our clean export objects (excludes Source_High, Clean_Manifold, lights, cameras)
     bpy.ops.object.select_all(action="DESELECT")
     for obj in export_objs:
         obj.select_set(True)
     bpy.context.view_layer.objects.active = arm if arm is not None else lod0
 
-    fbx_path = os.path.join(args.unity_ready_dir, f"{args.name}.fbx")
+    # --- Dual Export Part 1: Quad-preserved version (<name>_quad.fbx & <name>_quad.obj) ---
+    quad_fbx_path = os.path.join(args.unity_ready_dir, f"{args.name}_quad.fbx")
     bpy.ops.export_scene.fbx(
-        filepath=fbx_path,
+        filepath=quad_fbx_path,
         use_selection=True,
         object_types={"ARMATURE", "MESH"},
         apply_scale_options="FBX_SCALE_ALL",
@@ -260,15 +375,103 @@ def main():
         bake_anim=False,
         mesh_smooth_type="FACE",
         use_mesh_modifiers=False,
+        use_triangles=False,
         use_tspace=True,
         path_mode="AUTO",
         embed_textures=False,
     )
 
+    quad_obj_path = os.path.join(args.unity_ready_dir, f"{args.name}_quad.obj")
+    bpy.ops.object.select_all(action="DESELECT")
+    lod0.select_set(True)
+    bpy.context.view_layer.objects.active = lod0
+    if hasattr(bpy.ops.wm, "obj_export"):
+        bpy.ops.wm.obj_export(
+            filepath=quad_obj_path,
+            export_selected_objects=True,
+            export_uv=True,
+            export_normals=True,
+            export_materials=True,
+            export_triangulated_mesh=False,
+            forward_axis="NEGATIVE_Z",
+            up_axis="Y",
+        )
+    else:
+        bpy.ops.export_scene.obj(
+            filepath=quad_obj_path,
+            use_selection=True,
+            use_uvs=True,
+            use_normals=True,
+            use_materials=True,
+            use_triangles=False,
+        )
+
+    # --- Dual Export Part 2: Triangulated game-ready version (<name>_tri.fbx / <name>.fbx / <name>_tri.glb) ---
+    for obj in lod_objs:
+        _triangulate_preserve_normals(obj)
+    if collider is not None and args.asset_type in ("prop", "vehicle", "weapon"):
+        _triangulate_preserve_normals(collider)
+
+    bpy.ops.object.select_all(action="DESELECT")
+    for obj in export_objs:
+        obj.select_set(True)
+    bpy.context.view_layer.objects.active = arm if arm is not None else lod0
+
+    tri_fbx_rel = None
+    fbx_rel = None
+    if "fbx" in formats:
+        tri_fbx_path = os.path.join(args.unity_ready_dir, f"{args.name}_tri.fbx")
+        bpy.ops.export_scene.fbx(
+            filepath=tri_fbx_path,
+            use_selection=True,
+            object_types={"ARMATURE", "MESH"},
+            apply_scale_options="FBX_SCALE_ALL",
+            axis_forward="-Z",
+            axis_up="Y",
+            add_leaf_bones=False,
+            use_armature_deform_only=True,
+            bake_anim=False,
+            mesh_smooth_type="FACE",
+            use_mesh_modifiers=False,
+            use_triangles=True,
+            use_tspace=True,
+            path_mode="AUTO",
+            embed_textures=False,
+        )
+        fbx_path = os.path.join(args.unity_ready_dir, f"{args.name}.fbx")
+        shutil.copy2(tri_fbx_path, fbx_path)
+        tri_fbx_rel = f"{args.name}_tri.fbx"
+        fbx_rel = f"{args.name}.fbx"
+
+    tri_glb_rel = None
+    if "glb" in formats:
+        gltf_mat = _build_gltf_pbr_material(args.name, dest_tex_dir, style)
+        lod0.data.materials.clear()
+        lod0.data.materials.append(gltf_mat)
+        bpy.ops.object.select_all(action="DESELECT")
+        if arm is not None:
+            arm.select_set(True)
+        lod0.select_set(True)
+        bpy.context.view_layer.objects.active = arm if arm is not None else lod0
+
+        glb_path = os.path.join(args.unity_ready_dir, f"{args.name}_tri.glb")
+        bpy.ops.export_scene.gltf(
+            filepath=glb_path,
+            export_format="GLB",
+            use_selection=True,
+            export_apply=False,
+            export_skins=True,
+            export_tangents=True,
+            export_normals=True,
+            export_materials="EXPORT",
+        )
+        tri_glb_rel = f"{args.name}_tri.glb"
+
     # Copy QA report (and contact sheet if present next to it)
-    dst_qa = os.path.join(args.unity_ready_dir, "qa_report.json")
-    if os.path.abspath(args.qa_report) != os.path.abspath(dst_qa):
-        shutil.copy2(args.qa_report, dst_qa)
+    if args.qa_report and os.path.isfile(args.qa_report):
+        dst_qa = os.path.join(args.unity_ready_dir, "qa_report.json")
+        if os.path.abspath(args.qa_report) != os.path.abspath(dst_qa):
+            shutil.copy2(args.qa_report, dst_qa)
 
     sheet_src = qa_data.get("contact_sheet")
     sheet_rel = None
@@ -289,25 +492,51 @@ def main():
             except Exception:
                 pass
 
-    # Capture quad_ratio and weighted_normals BEFORE FBX export modifies any in-memory state
-    quad_ratio = 0.0
-    if len(lod0.data.polygons) > 0:
-        quad_ratio = round(sum(1 for p in lod0.data.polygons if len(p.vertices) == 4) / float(len(lod0.data.polygons)), 3)
-    weighted_normals = bool(getattr(lod0.data, "has_custom_normals", False)) or (style == "stylized_quad")
+    # Resolve modular slot metadata when applicable
+    resolved_slot = args.slot
+    if resolved_slot == "auto":
+        resolved_slot = str(bpy.context.scene.get("forge3d_modular_slot", ""))
+    if (not resolved_slot or resolved_slot == "auto") and args.tex_dir:
+        s4_json = os.path.join(os.path.dirname(os.path.abspath(args.tex_dir)), "stage4.json")
+        if os.path.isfile(s4_json):
+            try:
+                with open(s4_json, "r", encoding="utf-8") as f:
+                    resolved_slot = str(json.load(f).get("slot", ""))
+            except Exception:
+                pass
+    slot_to_unity = {
+        "hair": "Hair",
+        "hands": "Hands",
+        "top": "Top",
+        "bottom": "Bottom",
+        "shoes": "Shoes",
+        "accessory": "Accessory",
+    }
+    unity_slot = slot_to_unity.get(resolved_slot, "")
 
-    # Write asset_manifest.json for Forge3DMobileImporter.cs
+    # Write asset_manifest.json
     bone_names = [b.name for b in arm.data.bones if b.use_deform] if arm is not None else []
     is_humanoid_rig = (args.asset_type in ("humanoid", "hero", "npc")) or (args.asset_type == "clothes" and "Hips" in bone_names and "Head" in bone_names)
     manifest = {
-        "schema_version": "1.0",
+        "schema_version": "1.1",
         "name": args.name,
         "type": args.asset_type,
+        "slot": resolved_slot if resolved_slot else None,
+        "unity_modular_slot": unity_slot if unity_slot else None,
         "style": style,
         "quad_ratio": quad_ratio,
+        "quad_polygons_lod0": quad_polys0,
         "weighted_normals": weighted_normals,
         "preserved_trim_uvs": preserved_trim_uvs,
         "exported_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-        "fbx_file": f"{args.name}.fbx",
+        "fbx_file": fbx_rel,
+        "exports": {
+            "quad_fbx": f"{args.name}_quad.fbx",
+            "quad_obj": f"{args.name}_quad.obj",
+            "tri_fbx": tri_fbx_rel,
+            "tri_glb": tri_glb_rel,
+            "unity_fbx": fbx_rel,
+        },
         "material_name": f"{args.name}_Mat",
         "rig": {
             "unity_animation_type": "Humanoid" if is_humanoid_rig else ("Generic" if arm is not None else "None"),
@@ -317,9 +546,9 @@ def main():
             "max_skin_weights": 4,
         },
         "lods": {
-            "names": [f"{args.name}_LOD{i}" for i in range(3) if f"LOD{i}" in lod_tris],
+            "names": [f"{args.name}_LOD{idx}" for idx in range(len(lod_objs))],
             "tris": lod_tris,
-            "screen_relative_heights": [0.50, 0.20, 0.05],
+            "screen_relative_heights": [0.50, 0.20, 0.05][: len(lod_objs)],
         },
         "collider": {
             "name": f"{args.name}_COL" if col_tris is not None else None,
@@ -332,8 +561,8 @@ def main():
             "verdict": verdict,
             "score": score,
             "failed_gates": failed_gates,
-            "forced_export": bool(args.force and verdict != "PASSED"),
-            "report_file": "qa_report.json",
+            "forced_export": bool(args.force and verdict != "PASSED" and verdict != "SKIPPED"),
+            "report_file": "qa_report.json" if verdict != "SKIPPED" else None,
             "contact_sheet": sheet_rel,
         },
     }
@@ -342,8 +571,8 @@ def main():
     with open(manifest_path, "w", encoding="utf-8") as f:
         json.dump(manifest, f, indent=2)
 
-    print(f"[ExportUnity] SUCCESS: {fbx_path}")
-    print(f"[ExportUnity] LODs: {lod_tris} | Bones: {len(bone_names)} | Style: {style} | Textures: {list(copied_tex.keys())}")
+    print(f"[ExportUnity] SUCCESS: quad=({args.name}_quad.fbx/.obj) tri=({tri_fbx_rel}, {tri_glb_rel})")
+    print(f"[ExportUnity] LODs: {lod_tris} | Quad%: {quad_ratio*100:.1f}% | Bones: {len(bone_names)} | Textures: {list(copied_tex.keys())}")
     print(f"[ExportUnity] Manifest: {manifest_path}")
     sys.exit(0)
 

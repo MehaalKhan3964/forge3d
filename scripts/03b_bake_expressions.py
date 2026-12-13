@@ -45,28 +45,40 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
 
 
 def build_front_face_uv_map(lod0: bpy.types.Object, tex_size: int) -> tuple[np.ndarray, np.ndarray, np.ndarray, float]:
-    """Rasterize Mesh_LOD0 front-face polygons into UV space to get per-texel (world_x, world_z)."""
+    """Rasterize Mesh_LOD0 front-face polygons into UV space to get per-texel (world_x, world_z).
+
+    Works reliably on both AI-baked unwraps and clean modular character atlases (including
+    symmetrical face UV layouts), while preventing UV gutter dilation from bleeding onto
+    adjacent hair or clothing islands.
+    """
     me = lod0.data
     uv_layer = me.uv_layers.active
     if uv_layer is None:
         raise RuntimeError("Mesh_LOD0 has no active UV layer")
     uv_data = uv_layer.data
 
-    # Determine head vertical bounds dynamically from Mesh_LOD0 height
+    # Determine head vertical bounds dynamically from Mesh_LOD0 height and scene neck_z
     zs = np.array([v.co.z for v in me.vertices], dtype=np.float64)
     zmin, zmax = float(zs.min()), float(zs.max())
     H = max(zmax - zmin, 1e-4)
-    face_z0 = zmin + 0.74 * H
-    face_z1 = zmin + 0.94 * H
+    sc = bpy.context.scene
+    neck_z = float(sc.get("forge3d_neck_z", zmin + 0.72 * H))
+    face_z0 = max(zmin + 0.68 * H, min(neck_z + 0.005 * H, zmin + 0.75 * H))
+    face_z1 = zmin + 0.95 * H
 
     mask = np.zeros((tex_size, tex_size), dtype=np.uint8)
+    other_mask = np.zeros((tex_size, tex_size), dtype=bool)
     wx_map = np.zeros((tex_size, tex_size), dtype=np.float32)
     wz_map = np.zeros((tex_size, tex_size), dtype=np.float32)
 
     for poly in me.polygons:
         c = poly.center
-        if not (face_z0 <= c.z <= face_z1 and abs(c.x) <= 0.08 * H and c.y < -0.01 * H and poly.normal.y < -0.25):
-            continue
+        is_front_face = (
+            face_z0 <= c.z <= face_z1
+            and abs(c.x) <= 0.125 * H
+            and c.y < -0.005 * H
+            and poly.normal.y < -0.15
+        )
         ls = poly.loop_indices
         for k in range(1, len(ls) - 1):
             i0, i1, i2 = ls[0], ls[k], ls[k + 1]
@@ -85,6 +97,8 @@ def build_front_face_uv_map(lod0: bpy.types.Object, tex_size: int) -> tuple[np.n
             umax = min(tex_size - 1, int(math.ceil(max(p0.x, p1.x, p2.x))) + 1)
             vmin = max(0, int(math.floor(min(p0.y, p1.y, p2.y))) - 1)
             vmax = min(tex_size - 1, int(math.ceil(max(p0.y, p1.y, p2.y))) + 1)
+            if umax < umin or vmax < vmin:
+                continue
 
             e0 = p1 - p0
             e1 = p2 - p0
@@ -95,27 +109,42 @@ def build_front_face_uv_map(lod0: bpy.types.Object, tex_size: int) -> tuple[np.n
             if abs(denom) < 1e-10:
                 continue
 
-            for iy in range(vmin, vmax + 1):
-                py = iy + 0.5
-                for ix in range(umin, umax + 1):
-                    px = ix + 0.5
-                    vp = Vector((px - p0.x, py - p0.y))
-                    d20 = vp.dot(e0)
-                    d21 = vp.dot(e1)
-                    b1 = (d11 * d20 - d01 * d21) / denom
-                    b2 = (d00 * d21 - d01 * d20) / denom
-                    b0 = 1.0 - b1 - b2
-                    if b0 >= -1e-3 and b1 >= -1e-3 and b2 >= -1e-3:
-                        pil_y = tex_size - 1 - iy
-                        mask[pil_y, ix] = 1
-                        wx_map[pil_y, ix] = v0.x * b0 + v1.x * b1 + v2.x * b2
-                        wz_map[pil_y, ix] = v0.z * b0 + v1.z * b1 + v2.z * b2
+            xs = np.arange(umin, umax + 1, dtype=np.float64) + 0.5
+            ys = np.arange(vmin, vmax + 1, dtype=np.float64) + 0.5
+            gx, gy = np.meshgrid(xs, ys)
+            vpx = gx - p0.x
+            vpy = gy - p0.y
+            d20 = vpx * e0.x + vpy * e0.y
+            d21 = vpx * e1.x + vpy * e1.y
+            b1 = (d11 * d20 - d01 * d21) / denom
+            b2 = (d00 * d21 - d01 * d20) / denom
+            b0 = 1.0 - b1 - b2
+            inside = (b0 >= -1e-3) & (b1 >= -1e-3) & (b2 >= -1e-3)
+            if not inside.any():
+                continue
+
+            # Flip Y for Pillow top-down coordinate layout
+            pil_rows = (tex_size - 1) - np.arange(vmin, vmax + 1, dtype=np.int32)
+            r0, r1 = int(pil_rows.min()), int(pil_rows.max()) + 1
+            inside_flip = inside[::-1, :]
+            if is_front_face:
+                sub_m = mask[r0:r1, umin : umax + 1]
+                sub_m[inside_flip] = 1
+                wx_sub = wx_map[r0:r1, umin : umax + 1]
+                wz_sub = wz_map[r0:r1, umin : umax + 1]
+                b0_f = b0[::-1, :][inside_flip]
+                b1_f = b1[::-1, :][inside_flip]
+                b2_f = b2[::-1, :][inside_flip]
+                wx_sub[inside_flip] = (v0.x * b0_f + v1.x * b1_f + v2.x * b2_f).astype(np.float32)
+                wz_sub[inside_flip] = (v0.z * b0_f + v1.z * b1_f + v2.z * b2_f).astype(np.float32)
+            else:
+                other_mask[r0:r1, umin : umax + 1] |= inside_flip
 
     valid = mask > 0
     if not valid.any():
         raise RuntimeError("No front-facing face UV texels found on Mesh_LOD0")
     dist, idx = distance_transform_edt(~valid, return_indices=True)
-    dilated = dist <= 8.0
+    dilated = valid | ((dist <= 8.0) & (~other_mask))
     return dilated, wx_map[idx[0], idx[1]], wz_map[idx[0], idx[1]], H
 
 
@@ -190,28 +219,43 @@ scale = H_model / 1.60
 cheek_mask = valid & (np.abs(wx) >= 0.035 * scale) & (np.abs(wx) <= 0.078 * scale) & (wz >= 1.260 * scale) & (wz <= 1.315 * scale)
 if cheek_mask.sum() < 20:
     cheek_mask = valid & (wz >= 1.255 * scale) & (wz <= 1.320 * scale)
+if cheek_mask.sum() < 20:
+    cheek_mask = valid
 cheek_px = base[cheek_mask]
 bright_skin = cheek_px[cheek_px.mean(axis=1) >= np.percentile(cheek_px.mean(axis=1), 45)]
 base_skin = np.median(bright_skin if len(bright_skin) >= 20 else cheek_px, axis=0)
 base_luma = float(base_skin.mean())
 
-# 2. Auto-detect ACTUAL 3D (eye_x, eye_z, brow_z, mouth_z) from dark baked features on albedo.png
+# 2. Auto-detect ACTUAL 3D (eye_x, eye_z, brow_z, mouth_z) from dark baked features on albedo.png,
+#    or fall back to adaptive 3D face proportions for clean-atlas modular characters
 luma3d = base.mean(axis=2)
 dark3d = valid & (luma3d < base_luma * 0.72) & (np.abs(wx) < 0.095 * scale)
 eye_3d_mask   = dark3d & (wz >= 1.295 * scale) & (wz <= 1.355 * scale) & (np.abs(wx) > 0.015 * scale) & (np.abs(wx) < 0.085 * scale)
 brow_3d_mask  = dark3d & (wz >  1.355 * scale) & (wz <= 1.396 * scale) & (np.abs(wx) > 0.012 * scale)
 mouth_3d_mask = dark3d & (wz >= 1.195 * scale) & (wz <= 1.285 * scale) & (np.abs(wx) < 0.072 * scale)
+has_baked_features = (eye_3d_mask.sum() > 25) or (brow_3d_mask.sum() > 25) or (mouth_3d_mask.sum() > 25)
 
-eye_x_3d   = float(np.abs(wx[eye_3d_mask]).mean()) if eye_3d_mask.sum() > 25 else 0.062 * scale
-eye_z_3d   = float(wz[eye_3d_mask].mean())         if eye_3d_mask.sum() > 25 else 1.331 * scale
-brow_z_3d  = float(wz[brow_3d_mask].mean())        if brow_3d_mask.sum() > 25 else 1.369 * scale
-mouth_z_3d = float(wz[mouth_3d_mask].mean())       if mouth_3d_mask.sum() > 25 else 1.238 * scale
-mouth_z_min = float(wz[mouth_3d_mask].min())       if mouth_3d_mask.sum() > 25 else 1.215 * scale
+if has_baked_features:
+    eye_x_3d    = float(np.abs(wx[eye_3d_mask]).mean()) if eye_3d_mask.sum() > 25 else 0.062 * scale
+    eye_z_3d    = float(wz[eye_3d_mask].mean())         if eye_3d_mask.sum() > 25 else 1.331 * scale
+    brow_z_3d   = float(wz[brow_3d_mask].mean())        if brow_3d_mask.sum() > 25 else 1.369 * scale
+    mouth_z_3d  = float(wz[mouth_3d_mask].mean())       if mouth_3d_mask.sum() > 25 else 1.238 * scale
+    mouth_z_min = float(wz[mouth_3d_mask].min())        if mouth_3d_mask.sum() > 25 else 1.215 * scale
+else:
+    fz_lo = float(np.percentile(wz[valid], 5))
+    fz_hi = float(np.percentile(wz[valid], 95))
+    fh = max(fz_hi - fz_lo, 0.12 * scale)
+    fx_half = float(np.percentile(np.abs(wx[valid]), 92))
+    eye_x_3d = float(np.clip(0.46 * fx_half, 0.044 * scale, 0.066 * scale))
+    eye_z_3d = fz_lo + 0.56 * fh
+    brow_z_3d = eye_z_3d + 0.155 * fh
+    mouth_z_3d = fz_lo + 0.22 * fh
+    mouth_z_min = fz_lo + 0.15 * fh
 
 # Extract exact vector-flat + sculpted look-dev color palette from albedo.png + reference sheet
-brow_col  = np.median(base[brow_3d_mask], axis=0)  if brow_3d_mask.sum() > 25  else np.array([24.0, 25.0, 26.0])
-eye_col   = np.median(base[eye_3d_mask], axis=0)   if eye_3d_mask.sum() > 25   else np.array([27.0, 26.0, 27.0])
-mouth_col = np.median(base[mouth_3d_mask], axis=0) if mouth_3d_mask.sum() > 25 else np.array([102.0, 54.0, 49.0])
+brow_col  = np.median(base[brow_3d_mask], axis=0)  if brow_3d_mask.sum() > 25  else np.array([26.0, 27.0, 29.0])
+eye_col   = np.median(base[eye_3d_mask], axis=0)   if eye_3d_mask.sum() > 25   else np.array([28.0, 27.0, 29.0])
+mouth_col = np.median(base[mouth_3d_mask], axis=0) if mouth_3d_mask.sum() > 25 else np.array([104.0, 54.0, 49.0])
 
 # Warm sculpted skin-shading palette (socket/lid AO, cheek/nose blush, lip/teeth shading)
 socket_ao_col    = np.clip(base_skin * np.array([0.78, 0.70, 0.65]), 0.0, 255.0)
@@ -236,27 +280,30 @@ for idx_c in (2, 3, 4):
         if len(tng_px) > 10:
             tongue_col = np.median(tng_px, axis=0)
 
-# 3. Complete chin-to-brow eraser (width-tapered: 0.105m at brow band, 0.082m below brows -> 0% sideburn hair slice!)
-hair_cut_z = min(1.395 * scale, brow_z_3d + 0.024 * scale)
-cx_e = 0.0
-cz_e = 0.5 * (mouth_z_min - 0.014 * scale + hair_cut_z)
-half_h_e = 0.5 * (hair_cut_z - (mouth_z_min - 0.014 * scale)) + 0.008 * scale
-max_erase_x = np.where((wz >= (eye_z_3d + 0.015 * scale)) & (wz <= (eye_z_3d + 0.056 * scale)), 0.105 * scale, 0.082 * scale)
-dx_e = np.abs(wx - cx_e) / max_erase_x
-dz_e = np.abs(wz - cz_e) / max(half_h_e, 0.06 * scale)
-r_erase = np.power(np.power(dx_e, 4.0) + np.power(dz_e, 4.0), 0.25)
+# 3. Complete chin-to-brow eraser (only needed when source albedo has pre-baked AI facial features)
+if has_baked_features:
+    hair_cut_z = min(1.395 * scale, brow_z_3d + 0.024 * scale)
+    cx_e = 0.0
+    cz_e = 0.5 * (mouth_z_min - 0.014 * scale + hair_cut_z)
+    half_h_e = 0.5 * (hair_cut_z - (mouth_z_min - 0.014 * scale)) + 0.008 * scale
+    max_erase_x = np.where((wz >= (eye_z_3d + 0.015 * scale)) & (wz <= (eye_z_3d + 0.056 * scale)), 0.105 * scale, 0.082 * scale)
+    dx_e = np.abs(wx - cx_e) / max_erase_x
+    dz_e = np.abs(wz - cz_e) / max(half_h_e, 0.06 * scale)
+    r_erase = np.power(np.power(dx_e, 4.0) + np.power(dz_e, 4.0), 0.25)
 
-is_old_feat = luma3d < (base_luma * 0.78)
-in_feat_zone = valid & (np.abs(wx) <= max_erase_x) & (wz >= (mouth_z_min - 0.018 * scale)) & (wz <= hair_cut_z)
-erase_a = np.clip((0.98 - r_erase) / 0.14, 0.0, 1.0)
-erase_a = erase_a * erase_a * (3.0 - 2.0 * erase_a)
-erase_a = np.where(in_feat_zone & is_old_feat, 1.0, erase_a)
-erase_a = erase_a * np.clip((hair_cut_z + 0.004 * scale - wz) / (0.010 * scale), 0.0, 1.0)
-erase_a[~valid] = 0.0
+    is_old_feat = luma3d < (base_luma * 0.78)
+    in_feat_zone = valid & (np.abs(wx) <= max_erase_x) & (wz >= (mouth_z_min - 0.018 * scale)) & (wz <= hair_cut_z)
+    erase_a = np.clip((0.98 - r_erase) / 0.14, 0.0, 1.0)
+    erase_a = erase_a * erase_a * (3.0 - 2.0 * erase_a)
+    erase_a = np.where(in_feat_zone & is_old_feat, 1.0, erase_a)
+    erase_a = erase_a * np.clip((hair_cut_z + 0.004 * scale - wz) / (0.010 * scale), 0.0, 1.0)
+    erase_a[~valid] = 0.0
+else:
+    erase_a = np.zeros_like(wx, dtype=np.float32)
 
 # Expression-clean normal & ORM maps (when present; faceted assets omit normal maps cleanly)
 nose_keep = (np.abs(wx) <= 0.017 * scale) & (wz >= 1.278 * scale) & (wz <= 1.345 * scale)
-flat_mask = np.where(nose_keep, 0.15, erase_a * 0.94)
+flat_mask = np.where(nose_keep, 0.15, erase_a * 0.94) if has_baked_features else np.zeros_like(wx, dtype=np.float32)
 norm_expr_path = None
 if norm is not None:
     norm_clean = norm * (1.0 - flat_mask[..., None]) + np.array([128.0, 128.0, 255.0])[None, None, :] * flat_mask[..., None]

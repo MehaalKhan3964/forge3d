@@ -208,7 +208,7 @@ Shader "Forge3D/StylizedMobile"
                 half3 specColor = lerp(half3(0.04h, 0.04h, 0.04h), albedo, metallic);
                 half3 specular = specColor * mainLight.color * specTerm * (1.0h + metallic * 1.5h);
 
-                // Additional mobile point/spot lights (e.g. bazaar lanterns)
+                // Additional mobile point/spot lights (e.g. local point/spot lights)
                 #ifdef _ADDITIONAL_LIGHTS
                 uint lightCount = GetAdditionalLightsCount();
                 for (uint li = 0u; li < lightCount; ++li)
