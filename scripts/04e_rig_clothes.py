@@ -60,12 +60,12 @@ def select_only(obj):
 
 def get_lod_meshes() -> List[bpy.types.Object]:
     lods = []
-    for name in ("Mesh_LOD0", "Mesh_LOD1", "Mesh_LOD2"):
+    for name in ("Mesh_LOD0", "Mesh_LOD1", "Mesh_LOD2", "Mesh_LOD3"):
         o = bpy.data.objects.get(name)
         if o and o.type == "MESH":
             lods.append(o)
     if not lods:
-        raise RuntimeError("No Mesh_LOD0..2 objects found in blend file.")
+        raise RuntimeError("No Mesh_LOD0..3 objects found in blend file.")
     return lods
 
 

@@ -51,6 +51,10 @@ def parse_args():
     p.add_argument("--format", dest="formats", default="fbx,glb", help="Comma-separated export formats (fbx,glb,obj)")
     p.add_argument("--sharp-angle", type=float, default=38.0, help="Hard edge angle threshold in degrees")
     p.add_argument("--slot", default="auto", choices=["auto", "top", "bottom", "shoes", "hands", "hair", "accessory"], help="Modular clothes slot")
+    p.add_argument("--source-report", help="Image generation metadata JSON")
+    p.add_argument("--glb-lods", action="store_true")
+    p.add_argument("--device", default="default", choices=("default", "low"))
+    p.add_argument("--budgets", default=os.path.join(os.path.dirname(os.path.dirname(__file__)), "config", "budgets.json"))
     p.add_argument("--force", action="store_true", help="Debug override: allow export even if QA REJECTED")
     return p.parse_args(argv)
 
@@ -196,6 +200,7 @@ def _build_gltf_pbr_material(name: str, dest_tex_dir: str, style: str):
     orm_p = os.path.join(dest_tex_dir, "mask_orm.png")
     if os.path.isfile(orm_p):
         img_o = bpy.data.images.load(orm_p, check_existing=False)
+        img_o.colorspace_settings.name = "Non-Color"
         w, h = img_o.size
         if w > 0 and h > 0:
             arr = np.empty(w * h * 4, dtype=np.float32)
@@ -217,6 +222,12 @@ def _build_gltf_pbr_material(name: str, dest_tex_dir: str, style: str):
             nt.links.new(n_mr.outputs["Color"], sep.inputs["Color"])
             nt.links.new(sep.outputs["Green"], bsdf.inputs["Roughness"])
             nt.links.new(sep.outputs["Blue"], bsdf.inputs["Metallic"])
+            # Blender's glTF exporter reads occlusion from this named node group.
+            group = bpy.data.node_groups.new("glTF Material Output", "ShaderNodeTree")
+            group.interface.new_socket(name="Occlusion", in_out="INPUT", socket_type="NodeSocketFloat")
+            ao = nt.nodes.new("ShaderNodeGroup")
+            ao.node_tree = group
+            nt.links.new(sep.outputs["Red"], ao.inputs["Occlusion"])
         bpy.data.images.remove(img_o)
 
     em_p = os.path.join(dest_tex_dir, "emission.png")
@@ -236,6 +247,7 @@ def _build_gltf_pbr_material(name: str, dest_tex_dir: str, style: str):
 
 def main():
     args = parse_args()
+    args.unity_ready_dir = os.path.abspath(args.unity_ready_dir)
     formats = {fmt.strip().lower() for fmt in args.formats.split(",") if fmt.strip()}
     if not formats:
         formats = {"fbx", "glb"}
@@ -275,6 +287,14 @@ def main():
         print("[ExportUnity] ERROR: Mesh_LOD0 not found in blend file.", file=sys.stderr)
         sys.exit(1)
     lod0 = lod_objs[0]
+    with open(args.budgets, encoding="utf-8") as f:
+        levels = json.load(f)["pipeline"]["lod_screen_heights"]
+    # The last threshold always controls culling, including single-LOD assets.
+    if len(levels) < len(lod_objs):
+        raise ValueError("Missing LOD screen heights in budgets.json")
+    heights = levels[:len(lod_objs) - 1] + [levels[-1]]
+    if any(not 0 < x < y for x, y in zip(heights, [1.0] + heights)):
+        raise ValueError("Expected one descending screen height per LOD within (0,1)")
 
     os.makedirs(args.unity_ready_dir, exist_ok=True)
     dest_tex_dir = os.path.join(args.unity_ready_dir, "textures")
@@ -389,6 +409,7 @@ def main():
         bpy.ops.wm.obj_export(
             filepath=quad_obj_path,
             export_selected_objects=True,
+            path_mode="RELATIVE",
             export_uv=True,
             export_normals=True,
             export_materials=True,
@@ -443,29 +464,26 @@ def main():
         tri_fbx_rel = f"{args.name}_tri.fbx"
         fbx_rel = f"{args.name}.fbx"
 
-    tri_glb_rel = None
+    # Each GLB has one visible LOD so generic viewers never draw overlapping meshes.
+    glb_files = {}
     if "glb" in formats:
         gltf_mat = _build_gltf_pbr_material(args.name, dest_tex_dir, style)
-        lod0.data.materials.clear()
-        lod0.data.materials.append(gltf_mat)
-        bpy.ops.object.select_all(action="DESELECT")
-        if arm is not None:
-            arm.select_set(True)
-        lod0.select_set(True)
-        bpy.context.view_layer.objects.active = arm if arm is not None else lod0
-
-        glb_path = os.path.join(args.unity_ready_dir, f"{args.name}_tri.glb")
-        bpy.ops.export_scene.gltf(
-            filepath=glb_path,
-            export_format="GLB",
-            use_selection=True,
-            export_apply=False,
-            export_skins=True,
-            export_tangents=True,
-            export_normals=True,
-            export_materials="EXPORT",
-        )
-        tri_glb_rel = f"{args.name}_tri.glb"
+        for idx, obj in enumerate(lod_objs if args.glb_lods else [lod0]):
+            obj.data.materials.clear()
+            obj.data.materials.append(gltf_mat)
+            bpy.ops.object.select_all(action="DESELECT")
+            if arm is not None:
+                arm.select_set(True)
+            obj.select_set(True)
+            bpy.context.view_layer.objects.active = arm if arm is not None else obj
+            filename = f"{args.name}_tri.glb" if idx == 0 else f"{args.name}_LOD{idx}_tri.glb"
+            bpy.ops.export_scene.gltf(
+                filepath=os.path.join(args.unity_ready_dir, filename),
+                export_format="GLB", use_selection=True, export_apply=False,
+                export_skins=True, export_tangents=True, export_normals=True, export_materials="EXPORT",
+            )
+            glb_files[f"LOD{idx}"] = filename
+    tri_glb_rel = glb_files.get("LOD0")
 
     # Copy QA report (and contact sheet if present next to it)
     if args.qa_report and os.path.isfile(args.qa_report):
@@ -518,7 +536,8 @@ def main():
     bone_names = [b.name for b in arm.data.bones if b.use_deform] if arm is not None else []
     is_humanoid_rig = (args.asset_type in ("humanoid", "hero", "npc")) or (args.asset_type == "clothes" and "Hips" in bone_names and "Head" in bone_names)
     manifest = {
-        "schema_version": "1.1",
+        "schema_version": "1.2",
+        "device": args.device,
         "name": args.name,
         "type": args.asset_type,
         "slot": resolved_slot if resolved_slot else None,
@@ -535,6 +554,7 @@ def main():
             "quad_obj": f"{args.name}_quad.obj",
             "tri_fbx": tri_fbx_rel,
             "tri_glb": tri_glb_rel,
+            "glb_by_lod": glb_files,
             "unity_fbx": fbx_rel,
         },
         "material_name": f"{args.name}_Mat",
@@ -548,7 +568,7 @@ def main():
         "lods": {
             "names": [f"{args.name}_LOD{idx}" for idx in range(len(lod_objs))],
             "tris": lod_tris,
-            "screen_relative_heights": [0.50, 0.20, 0.05][: len(lod_objs)],
+            "screen_relative_heights": heights,
         },
         "collider": {
             "name": f"{args.name}_COL" if col_tris is not None else None,
@@ -567,6 +587,9 @@ def main():
         },
     }
 
+    if args.source_report:
+        with open(args.source_report, encoding="utf-8") as source:
+            manifest["generation"] = json.load(source)
     manifest_path = os.path.join(args.unity_ready_dir, "asset_manifest.json")
     with open(manifest_path, "w", encoding="utf-8") as f:
         json.dump(manifest, f, indent=2)

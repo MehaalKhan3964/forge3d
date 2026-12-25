@@ -15,6 +15,12 @@
 
 ---
 
+## Mobile image and mesh demo
+
+[Try Material Studio](examples/STUDIO.md) to compare the original colors, engraved gold and aged brass on a clean revolved prop. Switch LODs, rotate the light and inspect the low preset with its 256 px maps.
+
+[Build the interactive vessel demo](examples/README.md) from a supplied image and mask without model downloads. Compare it with a dense mesh converted into three levels of detail. The [image guide](docs/IMAGE_TO_3D.md) covers CPU reconstruction of round props, optional local TripoSR and SPAR3D, and ComfyUI material packing.
+
 ## 3-Command Quick Start
 
 ```bash
@@ -22,6 +28,25 @@ git clone https://github.com/MehaalKhan3964/forge3d.git && cd forge3d
 pip install -r requirements.txt
 python forge3d.py input.glb --tris 2000 --profile hero
 ```
+
+### Local image to 3D
+
+For a desktop with TripoSR already prepared, use the [setup and troubleshooting guide](docs/IMAGE_TO_3D.md).
+
+```bash
+python forge3d.py --check-triposr
+python forge3d.py barrel.png --device low --lods 3 --glb-lods --out out/barrel
+```
+
+Use one isolated object per image. Images default to the prop profile. Provide a cutout or pass a white foreground mask with `--image-mask`. The image path is experimental and requires an external model environment. The existing mesh workflow runs independently.
+
+### Low-end mobile and Comfy Tatami
+
+```bash
+python forge3d.py crate.glb --profile prop --device low --lods 3
+```
+
+Connect the [ComfyUI output node](docs/IMAGE_TO_3D.md#comfyui-material-workflow) to Tatami or pack saved maps with the CLI. See [mobile budgets, offline Tatami map packing and verification](docs/MOBILE_MATERIALS.md). The low preset is experimental. The benchmark below predates the stricter UV and triangle checks.
 
 ### One-Command Demo (No Input Mesh Needed)
 
@@ -63,7 +88,7 @@ All 6 runs below executed the same `forge3d.py` pipeline with **zero per-asset c
 | **Prop** | `DamagedHelmet.glb` (Khronos) | `prop` | `15,452` -> `1,656` (`-89.3%`) | `10.2%` | `3.60` -> `4.18 MB` | `87.0s` | `0.969` / `0.619` | `85.2/100` | `PASSED` |
 | **Weapon** | `ornate_medieval_mace` (Poly Haven CC0) | `weapon` | `14,762` -> `1,380` (`-90.7%`) | `1.9%` | `8.17` -> `4.99 MB` | `61.1s` | `0.918` / `0.834` | `88.9/100` | `PASSED` |
 
-> *Why can small `.glb`/`.gltf` sources grow slightly (`2.06 -> 3.43 MB`) while dense meshes shrink by `>90%` (`30.65 -> 2.48 MB`)? `*_tri.glb` packs `LOD0–LOD2` plus full 1024px PNG PBR maps (`albedo`, `normal`, `ao`, `orm`, `emission`). For production mobile builds, pass `--tex-size 512` or compress textures to ASTC/KTX2 inside your engine.*
+> The size column measures GLB files on disk. Runtime memory requires separate profiling. The default `*_tri.glb` contains LOD0 and embedded material maps. Use `--glb-lods` to write each lower LOD to a separate file. The runtime FBX includes the full chain.
 
 Full side-by-side turntable sheets are stored in [`docs/examples/`](docs/examples/) and summarized in [`docs/examples/phase3_benchmarks.json`](docs/examples/phase3_benchmarks.json).
 

@@ -396,7 +396,6 @@ def check_mesh_integrity(
     target_tris: int,
 ) -> dict:
     budget = target_tris if target_tris > 0 else int(prof.get("lod0_max_tris", 5000))
-    max_allowed = int(round(budget * 1.15))
     min_outward = min(0.99, float(qa.get("outward_normals_min", 0.99)))
 
     if lod0 is None:
@@ -426,8 +425,8 @@ def check_mesh_integrity(
 
     failures: list[str] = []
     warnings: list[str] = []
-    if lod0_tris > max_allowed:
-        failures.append(f"LOD0 triangle count {lod0_tris} exceeds 115% of target budget ({budget} -> max {max_allowed}).")
+    if lod0_tris > budget:
+        failures.append(f"LOD0 triangle count {lod0_tris} exceeds target budget {budget}.")
     if nm_edges > 0:
         failures.append(f"Mesh_LOD0 has {nm_edges} non-manifold edges (must be 0).")
     if loose_verts > 0:
@@ -512,7 +511,7 @@ def _load_image_np(path: str) -> np.ndarray:
 
 
 def check_uv_and_bake_integrity(
-    lod0: bpy.types.Object | None, tex_dir: str | None, preserved_trim_uvs: bool
+    lod0: bpy.types.Object | None, tex_dir: str | None, preserved_trim_uvs: bool, qa: dict
 ) -> dict:
     failures: list[str] = []
     warnings: list[str] = []
@@ -550,12 +549,14 @@ def check_uv_and_bake_integrity(
     uv_overlap = 0.0 if preserved_trim_uvs else (float(ov_px) / float(max(1, cov_px)))
 
     if not preserved_trim_uvs:
-        if uv_coverage < 0.45:
-            failures.append(f"UV coverage {uv_coverage*100:.1f}% is below 45% minimum.")
-        if uv_overlap > 0.05:
-            failures.append(f"UV overlap {uv_overlap*100:.2f}% exceeds 5.0% maximum.")
-    if zero_uv > 0:
-        warnings.append(f"{zero_uv} zero-area UV triangles found.")
+        min_cov = float(qa.get("uv_cov", 0.65))
+        max_overlap = float(qa.get("uv_overlap_max", 0.02))
+        if uv_coverage < min_cov:
+            failures.append(f"UV coverage {uv_coverage:.1%} is below {min_cov:.1%} minimum.")
+        if uv_overlap > max_overlap:
+            failures.append(f"UV overlap {uv_overlap:.2%} exceeds {max_overlap:.2%} maximum.")
+    if zero_uv > int(qa.get("zero_area_uv_tris_max", 0)):
+        failures.append(f"{zero_uv} zero-area UV triangles found.")
 
     alb_p = find_texture_file(tex_dir, ["albedo.png", "basecolor.png", "diffuse.png"])
     nrm_p = find_texture_file(tex_dir, ["normal.png", "normal_opengl.png", "normals.png"])
@@ -578,8 +579,9 @@ def check_uv_and_bake_integrity(
         n_fg = nsamp[mask[::-1]] if mask.any() else nsamp.reshape(-1, 4)
         nrm_blue_mean = float(n_fg[:, 2].mean())
         nrm_rg_std = float(0.5 * (n_fg[:, 0].std() + n_fg[:, 1].std()))
-        if nrm_blue_mean < 0.70:
-            failures.append(f"Normal map +Z blue channel mean {nrm_blue_mean:.2f} < 0.70 (inverted or corrupt tangent bake).")
+        min_blue = float(qa.get("normal_blue_mean_min", 0.75))
+        if nrm_blue_mean < min_blue:
+            failures.append(f"Normal map +Z blue channel mean {nrm_blue_mean:.2f} < {min_blue:.2f} (inverted or corrupt tangent bake).")
         if nrm_rg_std < 0.004:
             warnings.append(f"Normal map R/G detail variance is nearly flat (std={nrm_rg_std:.4f}).")
 
@@ -1038,7 +1040,7 @@ def main() -> int:
 
     # Technical gates
     g_mesh = check_mesh_integrity(lod0, lod_objs, prof, qa, args.target_tris)
-    g_uv = check_uv_and_bake_integrity(lod0, args.tex_dir, preserved_trim_uvs)
+    g_uv = check_uv_and_bake_integrity(lod0, args.tex_dir, preserved_trim_uvs, qa)
     g_rig = check_rig_integrity(lod0, arm, args.asset_type, prof)
 
     # 3D bidirectional deviation
@@ -1215,7 +1217,7 @@ def main() -> int:
     m_rig = g_rig["metrics"]
     tech_parts = [
         1.0 if m_mesh.get("non_manifold_edges", 1) == 0 else 0.0,
-        1.0 if m_mesh.get("lod0_tris", 999999) <= int(round((args.target_tris or prof.get("lod0_max_tris", 5000)) * 1.15)) else 0.0,
+        1.0 if m_mesh.get("lod0_tris", 999999) <= m_mesh["target_tris"] else 0.0,
         min(1.0, m_uv.get("uv_coverage", 0.0) / 0.70),
         max(0.0, 1.0 - m_uv.get("uv_overlap", 1.0) / 0.05),
         min(1.0, max(0.0, m_uv.get("normal_blue_mean", 0.0) / 0.90)),

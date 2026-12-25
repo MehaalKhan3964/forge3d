@@ -45,11 +45,12 @@ REQUIRED_MEDIA: tuple[str, ...] = (
 
 def check_python_syntax() -> list[str]:
     errors: list[str] = []
-    root_scripts = [ROOT / name for name in ("forge3d.py", "demo.py") if (ROOT / name).is_file()]
+    root_scripts = [ROOT / name for name in ("forge3d.py", "forge3d_image.py", "forge3d_cutout.py", "forge3d_mobile.py", "forge3d_vessel.py", "forge3d_finishes.py", "demo.py") if (ROOT / name).is_file()]
     py_files = sorted(
         root_scripts
         + list((ROOT / "scripts").glob("*.py"))
         + list((ROOT / "tests").glob("*.py"))
+        + list((ROOT / "comfyui_forge3d").glob("*.py"))
     )
     if not py_files:
         return ["No Python scripts found under scripts/"]

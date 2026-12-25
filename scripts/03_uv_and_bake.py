@@ -34,7 +34,8 @@ import mathutils
 from mathutils import Vector
 from mathutils.bvhtree import BVHTree
 import numpy as np
-from scipy.ndimage import binary_dilation, distance_transform_edt, gaussian_filter, label, uniform_filter
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from forge_filters import distance_indices, gaussian_filter
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
@@ -91,6 +92,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         default=38.0,
         help="Normal-angle threshold in degrees for hard edges / weighted normals",
     )
+    ap.add_argument("--share-lod-uvs", action="store_true", help="Project each lower LOD vertex once per UV island")
     ap.add_argument("--budgets", type=str, required=True, help="Path to config/budgets.json")
     ap.add_argument(
         "--cage-extrude",
@@ -578,7 +580,7 @@ def unwrap_lod0(
     min_uv_cov: float = 0.65,
     min_head_ratio: float = 1.8,
 ) -> dict:
-    """Multi-candidate conformal/ABF++ unwrap with head texel priority and guaranteed >= 65% strict UV coverage."""
+    """Multi-candidate conformal/ABF++ unwrap with head texel priority and a configurable coverage target."""
     me = obj.data
     while me.uv_layers:
         me.uv_layers.remove(me.uv_layers[0])
@@ -586,7 +588,7 @@ def unwrap_lod0(
     me.uv_layers.active = uv_layer
     uv_layer.active_render = True
 
-    def _pack(margin_val: float) -> None:
+    def _pack(margin_val: float, shape_method: str = "CONCAVE") -> None:
         bpy.ops.object.mode_set(mode="EDIT")
         bpy.ops.mesh.select_all(action="SELECT")
         bpy.ops.uv.select_all(action="SELECT")
@@ -599,7 +601,7 @@ def unwrap_lod0(
                 merge_overlap=False,
                 margin_method="SCALED",
                 margin=margin_val,
-                shape_method="CONCAVE",
+                shape_method=shape_method,
             )
         except TypeError:
             bpy.ops.uv.pack_islands(rotate=True, scale=True, margin=margin_val)
@@ -683,6 +685,23 @@ def unwrap_lod0(
                     done = True
                     break
 
+    # Small curved props can waste atlas space on a few long islands. Try one
+    # finer split only when needed, then keep the old UVs unless it passes.
+    if (asset_type == "prop" and len(me.polygons) <= 500
+            and best_metrics["uv_coverage_strict"] < min_uv_cov):
+        _apply_seams_and_unwrap(obj, asset_type, neck_z, head_boost, "smart15")
+        initial = _snapshot_uvs(me)
+        for margin in (0.002, 0.0005):
+            _restore_uvs(me, initial)
+            _pack(margin, "CONVEX")
+            candidate = measure_uv_metrics(obj, asset_type, neck_z, raster_size=512)
+            if (candidate["uv_coverage_strict"] >= min_uv_cov and candidate["uv_overlap"] <= 0.015
+                    and candidate["zero_area_uv_tris"] == 0):
+                best_uvs = _snapshot_uvs(me)
+                best_metrics = candidate
+                best_meta.update(strategy="smart15_convex", pack_margin=margin)
+                break
+
     if best_uvs is not None:
         _restore_uvs(me, best_uvs)
 
@@ -737,6 +756,50 @@ def fix_zero_area_uvs(obj: bpy.types.Object) -> int:
             fixed += 1
     me.update()
     return fixed
+
+
+def project_mobile_uvs(lod0, target):
+    """Keep shared corners identical within each chart, without merging across seams."""
+    from bpy_extras.mesh_utils import mesh_linked_uv_islands
+    from mathutils.geometry import barycentric_transform
+
+    src, dst = lod0.data, target.data
+    src.calc_loop_triangles()
+    positions = [v.co.copy() for v in src.vertices]
+    triangles = list(src.loop_triangles)
+    full = BVHTree.FromPolygons(positions, [tuple(t.vertices) for t in triangles], all_triangles=True)
+    charts = {face: i for i, faces in enumerate(mesh_linked_uv_islands(src)) for face in faces}
+    groups = {}
+    for tri in triangles:
+        groups.setdefault(charts[tri.polygon_index], []).append(tri)
+    while dst.uv_layers:
+        dst.uv_layers.remove(dst.uv_layers[0])
+    uv = dst.uv_layers.new(name="UVMap")
+    uv.active_render = True
+    src_uv = src.uv_layers.active.data
+    trees, cache = {}, {}
+    for face in dst.polygons:
+        nearest = full.find_nearest(face.center)[2]
+        chart = charts[triangles[nearest].polygon_index]
+        group = groups[chart]
+        if chart not in trees:
+            # Use compact chart-local arrays so many small islands stay linear in memory.
+            coords = [positions[v] for t in group for v in t.vertices]
+            indices = [(i, i+1, i+2) for i in range(0, len(coords), 3)]
+            trees[chart] = BVHTree.FromPolygons(coords, indices, all_triangles=True)
+        for li in face.loop_indices:
+            vertex = dst.loops[li].vertex_index
+            key = (chart, vertex)
+            if key not in cache:
+                point, _, idx, _ = trees[chart].find_nearest(dst.vertices[vertex].co)
+                tri = group[idx]
+                xyz = [positions[v] for v in tri.vertices]
+                tex = [src_uv[i].uv.to_3d() for i in tri.loops]
+                mapped = barycentric_transform(point, *xyz, *tex) if tri.area > 1e-12 else tex[0]
+                cache[key] = tuple(max(0., min(1., c)) for c in mapped[:2])
+            uv.data[li].uv = cache[key]
+    dst.update()
+    fix_zero_area_uvs(target)
 
 
 def project_uvs_from_lod0(lod0: bpy.types.Object, target_lod: bpy.types.Object, preserve_tiling: bool = False) -> None:
@@ -1135,7 +1198,7 @@ def inpaint_and_dilate(
         return out, ray_miss_ratio
 
     # Exact Euclidean Voronoi nearest valid texel via scipy
-    dist, indices = distance_transform_edt(~valid_mask, return_indices=True)
+    dist, indices = distance_indices(~valid_mask)
     nearest_y, nearest_x = indices[0], indices[1]
 
     # Fill ALL missed pixels inside UV islands + gutter within margin_px (or full gutter for mip safety)
@@ -1349,7 +1412,7 @@ def rasterize_lod_world_and_curv(
     n_len = np.linalg.norm(nrm_map, axis=2, keepdims=True)
     nrm_map = nrm_map / np.maximum(n_len, 1e-6)
     if hit.any() and (~hit).any():
-        _, idx = distance_transform_edt(~hit, return_indices=True)
+        _, idx = distance_indices(~hit)
         wz_map = wz_map[idx[0], idx[1]]
         curv_map = curv_map[idx[0], idx[1]]
         nrm_map = nrm_map[idx[0], idx[1]]
@@ -1975,9 +2038,7 @@ def _find_first_file(directory: str, names: tuple[str, ...]) -> tuple[str | None
 def run_preserve_trim_uvs(
     args: argparse.Namespace,
     source_obj: bpy.types.Object,
-    lod0: bpy.types.Object,
-    lod1: bpy.types.Object,
-    lod2: bpy.types.Object,
+    lod_objs: list[bpy.types.Object],
     tex_dir: str,
     out_blend: str,
     report_path: str,
@@ -1985,7 +2046,8 @@ def run_preserve_trim_uvs(
     resolved_style: str,
     t0: float,
 ) -> int:
-    """Keep Source_High/LOD0 trim-sheet or character-atlas UVs untouched, transfer to LOD1/LOD2, load maps & preserve Col_Forge3D."""
+    """Keep Source_High/LOD0 trim-sheet or character-atlas UVs untouched, transfer to lower LODs, load maps & preserve Col_Forge3D."""
+    lod0 = lod_objs[0]
     import shutil
     sc = bpy.context.scene
     sc["forge3d_preserved_trim_uvs"] = True
@@ -1996,8 +2058,8 @@ def run_preserve_trim_uvs(
         raise RuntimeError("--preserve-trim-uvs requested, but neither Mesh_LOD0 nor Source_High has UVs")
 
     fix_zero_area_uvs(lod0)
-    project_uvs_from_lod0(lod0, lod1, preserve_tiling=True)
-    project_uvs_from_lod0(lod0, lod2, preserve_tiling=True)
+    for lod in lod_objs[1:]:
+        project_uvs_from_lod0(lod0, lod, preserve_tiling=True)
 
     neck_z = detect_neck_z(lod0)
     uv_metrics = measure_uv_metrics(lod0, args.asset_type, neck_z, raster_size=512)
@@ -2046,6 +2108,7 @@ def run_preserve_trim_uvs(
         is_char_unity_orm = True
         _copy_if_diff(src_mask_orm, mask_orm_path)
         img_orm_src = bpy.data.images.load(mask_orm_path, check_existing=False)
+        img_orm_src.colorspace_settings.name = "Non-Color"
         orm_arr = image_to_numpy(img_orm_src)
         bpy.data.images.remove(img_orm_src)
         ao_gray = np.clip(orm_arr[..., 1], 0.0, 1.0)
@@ -2054,6 +2117,7 @@ def run_preserve_trim_uvs(
         tex_size = int(ao_gray.shape[0])
     elif src_trim_orm is not None:
         img_orm_src = bpy.data.images.load(src_trim_orm, check_existing=False)
+        img_orm_src.colorspace_settings.name = "Non-Color"
         orm_arr = image_to_numpy(img_orm_src)
         bpy.data.images.remove(img_orm_src)
         # trim_orm/char_orm: R=AO, G=Roughness, B=Metallic -> Unity mask_orm: R=Metallic, G=AO, B=0, A=Smoothness
@@ -2088,7 +2152,7 @@ def run_preserve_trim_uvs(
     z_max_lod0 = float(max(zs_lod0)) if zs_lod0 else 1.0
 
     vcol_stats = {}
-    for lod in (lod0, lod1, lod2):
+    for lod in lod_objs:
         lod.hide_render = False
         lod.hide_viewport = False
         lod.data.materials.clear()
@@ -2172,12 +2236,10 @@ def main() -> int:
     if source_obj is None or not lod_objs:
         raise RuntimeError("Stage 2 blend must contain Source_High and Mesh_LOD0")
     lod0 = lod_objs[0]
-    lod1 = lod_objs[1] if len(lod_objs) > 1 else lod0
-    lod2 = lod_objs[2] if len(lod_objs) > 2 else lod1
 
     if args.preserve_trim_uvs:
         return run_preserve_trim_uvs(
-            args, source_obj, lod0, lod1, lod2, tex_dir, out_blend, report_path, profile_name, resolved_style, t0
+            args, source_obj, lod_objs, tex_dir, out_blend, report_path, profile_name, resolved_style, t0
         )
 
     sc["forge3d_preserved_trim_uvs"] = False
@@ -2196,7 +2258,10 @@ def main() -> int:
 
     # 2. Project clean matching UVs onto all remaining LODs so every LOD shares one PBR atlas
     for lod_k in lod_objs[1:]:
-        project_uvs_from_lod0(lod0, lod_k)
+        if args.share_lod_uvs:
+            project_mobile_uvs(lod0, lod_k)
+        else:
+            project_uvs_from_lod0(lod0, lod_k)
 
     # 2b. Reapply weighted/sharp normals BEFORE normal-map baking so tangent-space normal.png
     # matches the final Mesh_LOD* shading tangent basis 100% (unwrap_lod0 clears split normals via bmesh)

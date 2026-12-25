@@ -108,6 +108,7 @@ Shader "Forge3D/StylizedMobile"
 
             #pragma multi_compile_instancing
             #pragma shader_feature_local _METALLICSPECGLOSSMAP
+            #pragma shader_feature_local _FORGE_SIMPLE
             #pragma multi_compile _ _MAIN_LIGHT_SHADOWS _MAIN_LIGHT_SHADOWS_CASCADE _MAIN_LIGHT_SHADOWS_SCREEN
             #pragma multi_compile _ _ADDITIONAL_LIGHTS_VERTEX _ADDITIONAL_LIGHTS
             #pragma multi_compile_fragment _ _ADDITIONAL_LIGHT_SHADOWS
@@ -184,11 +185,14 @@ Shader "Forge3D/StylizedMobile"
 
                 // Tangent-space normal map perturbation
                 half3 nWS = normalize(input.normalWS);
+                #ifdef _FORGE_SIMPLE
+                half3 N = nWS;
+                #else
                 half3 tWS = normalize(input.tangentWS.xyz);
                 half3 bWS = cross(nWS, tWS) * input.tangentWS.w;
                 half3 normalTS = UnpackNormalScale(SAMPLE_TEXTURE2D(_BumpMap, sampler_BumpMap, input.uv), _BumpScale);
                 half3 N = normalize(tWS * normalTS.x + bWS * normalTS.y + nWS * normalTS.z);
-                half3 V = normalize(GetWorldSpaceViewDir(input.positionWS));
+                #endif
 
                 // Main directional light with stylized ramp & cool-plum shadow tint
                 float4 shadowCoord = TransformWorldToShadowCoord(input.positionWS);
@@ -201,6 +205,11 @@ Shader "Forge3D/StylizedMobile"
                 half3 shadowColor = albedo * _ShadowTint.rgb * vAO;
                 half3 diffuse = lerp(shadowColor, litColor, ramp);
 
+                #ifdef _FORGE_SIMPLE
+                // A single base texture and vertex shading for non-emissive background assets.
+                half3 finalRGB = diffuse + SampleSH(N) * albedo * vAO * 0.65h;
+                #else
+                half3 V = normalize(GetWorldSpaceViewDir(input.positionWS));
                 // Stylized specular highlight (energy-bounded Blinn-Phong)
                 half3 H = normalize(mainLight.direction + V);
                 half specPower = lerp(8.0h, 96.0h, smoothness);
@@ -229,6 +238,7 @@ Shader "Forge3D/StylizedMobile"
                 half3 emission = SAMPLE_TEXTURE2D(_EmissionMap, sampler_EmissionMap, input.uv).rgb * _EmissionColor.rgb;
 
                 half3 finalRGB = diffuse + specular + ambient + rimGlow + emission;
+                #endif
                 finalRGB = MixFog(finalRGB, input.fogFactor);
                 return half4(finalRGB, 1.0h);
             }

@@ -110,6 +110,17 @@
       "default_height_m": 0.0
     }
   },
+  "devices": {
+    "low": {
+      "hero":     {"tris": 3000, "tex_size": 512},
+      "npc":      {"tris": 1200, "tex_size": 512},
+      "clothes":  {"tris": 800,  "tex_size": 256},
+      "creature": {"tris": 1500, "tex_size": 512},
+      "prop":     {"tris": 250,  "tex_size": 256},
+      "vehicle":  {"tris": 2500, "tex_size": 512},
+      "weapon":   {"tris": 700,  "tex_size": 256}
+    }
+  },
   "qa": {
     "non_manifold_max": 0,
     "loose_verts_max": 0,
@@ -155,7 +166,7 @@
     "retopo_max_ratio": 1.35,
     "uv_island_margin": 0.02,
     "bake_margin_px": 16,
-    "lod_screen_heights": [0.45, 0.18, 0.05],
+    "lod_screen_heights": [0.45, 0.18, 0.05, 0.015],
     "styles": ["auto", "detailed", "faceted", "stylized_quad"],
     "autoremesher_sharp_deg_char": 75.0,
     "autoremesher_sharp_deg_prop": 60.0,

@@ -15,8 +15,11 @@ dependencies = [
     "scipy>=1.10",
 ]
 
+[project.optional-dependencies]
+segment = ["onnxruntime>=1.17"]
+
 [project.scripts]
 forge3d = "forge3d:main"
 
 [tool.setuptools]
-py-modules = ["forge3d"]
+py-modules = ["forge3d", "forge3d_image", "forge3d_cutout", "forge3d_mobile", "forge3d_vessel", "forge3d_finishes"]

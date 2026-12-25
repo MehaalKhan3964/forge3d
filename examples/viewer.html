@@ -1,0 +1,201 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Forge3D · Mobile prop viewer</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#111c24;color:#f0f5f5;font:15px 'Segoe UI',sans-serif}
+main{display:grid;grid-template-columns:1fr minmax(350px,32%);min-height:100vh}
+section{position:relative;overflow:hidden;min-height:620px;background:radial-gradient(ellipse at 49% 42%,#fcf6e8,#e9e2d2 68%,#d9cdb6);color:#172a31}
+section:before{content:'';position:absolute;inset:0;background:radial-gradient(#766b5326 1px,transparent 1px) 0 0 / 22px 22px;mask-image:linear-gradient(110deg,#000,transparent 52%,#000)}
+#shadow{position:absolute;width:53%;left:24%;height:11%;bottom:8%;background:radial-gradient(ellipse,#32200561,transparent 68%);filter:blur(7px)}
+canvas{position:absolute;inset:0;width:100%;height:100%;cursor:grab;touch-action:none;outline-offset:-5px}
+header,footer{position:absolute;left:5%;right:5%;display:flex;align-items:center;justify-content:space-between;gap:12px}
+header{top:4%;pointer-events:none}footer{bottom:4%}
+small,label,header span{font:bold 11px/1.4 Consolas,monospace;letter-spacing:1.6px;text-transform:uppercase}
+header strong{font:bold 27px/1 'Segoe UI',sans-serif;letter-spacing:-1px;display:flex;align-items:center;gap:8px}
+aside{padding:clamp(24px,3.2vw,62px);display:flex;flex-direction:column;justify-content:center;background:linear-gradient(147deg,#19333b,#101b24 75%)}
+h1{font-size:clamp(32px,3vw,50px);margin:9px 0 20px;letter-spacing:-1.5px;line-height:1.06}
+label{color:#a4b9bd;display:block;margin:22px 0 9px}small{color:#efb974}
+.row{display:flex;gap:6px}button{font:600 14px 'Segoe UI',sans-serif;color:inherit;cursor:pointer;background:#ffffff09;padding:10px 14px;border:1px solid #ffffff30;border-radius:8px;transition:background .15s}
+button:hover{background:#ffffff20}button[aria-pressed=true]{background:#91e0ce;color:#14232a;border-color:#91e0ce}
+aside button{flex:1;padding:11px 4px}footer button{background:#f7f1e4;border-color:#26353438}footer button[aria-pressed=true]{background:#19333b;color:white;border-color:#19333b}
+footer button:hover{box-shadow:0 0 0 1px #19333b}
+footer span{font-size:13px;opacity:.74}
+#ref{width:85px;height:85px;background:#363636;object-fit:cover;border-radius:8px;flex-shrink:0}
+.refrow{display:flex;align-items:center;gap:17px;margin:18px 0 0;font-size:13px;color:#bccacc;line-height:1.55}
+.stats{display:grid;grid-template-columns:1fr 1fr;border-top:1px solid #ffffff26;border-bottom:1px solid #ffffff26;padding:18px 0;margin:22px 0 16px;gap:18px}
+.stats div{font-size:12px;color:#b1c8cb}.stats b{display:block;font-weight:600;font-size:25px;font-variant-numeric:tabular-nums;color:#fff}
+#qa{color:#91e0ce;font-weight:600}#hint{font-size:13px;line-height:1.5;color:#c4d1d3;margin:8px 0 0}#fallback{position:absolute;inset:18%;display:none}
+@media(max-width:790px){main{display:block}section{height:60vh;min-height:420px}aside{padding:26px}footer span{display:none}header strong{font-size:22px}header span{font-size:10px}footer{justify-content:center}.stats{grid-template-columns:1fr 1fr}}
+section{background:radial-gradient(ellipse at 50% 87%,#425259 0%,transparent 32%),radial-gradient(ellipse at 49% 39%,#586874 0%,#263745 43%,#101821 86%);color:#f5f0df}
+section:before{background:linear-gradient(0deg,#03060966,transparent 24%);mask-image:none}
+#shadow{width:62%;left:19%;bottom:9%;height:11%;background:radial-gradient(ellipse,#03060ae0 8%,transparent 65%)}
+aside{background:linear-gradient(145deg,#16232b,#0d141c);border-left:1px solid #ffffff1c}
+header svg path:first-child{fill:#f1f0e8}header svg path+path{fill:#eebb6a}
+h1{font:normal clamp(33px,3.3vw,54px)/1.04 Georgia,serif;letter-spacing:-1.6px;color:#fff5de}
+small,#qa{color:#edc383}button[aria-pressed=true],footer button[aria-pressed=true]{background:#edcd92;color:#14232a;border-color:#edcd92}
+footer button{background:#14202eaa;border-color:#ffffff36}footer button:hover{background:#ffffff16}
+#tabs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+#tabs button{display:flex;align-items:center;justify-content:start;gap:9px;padding:11px;font-size:13px}
+#tabs button:before{content:'';display:block;border:1px solid #ffffff6b;width:20px;height:20px;border-radius:50%;background:linear-gradient(135deg,#173347,#488394 48%,#ca9653 49%,#8d581d)}
+#tabs button[data-finish=low]{grid-column:1/-1;justify-content:center}#tabs button[data-finish=low]:before{display:none}
+#tabs button[data-finish=celestial]:before{background:linear-gradient(135deg,#032953,#0d8797 41%,#fcd07c 42% 58%,#102248 59%)}
+#tabs button[data-finish=antique]:before{background:linear-gradient(135deg,#17594e,#84bdaa 52%,#b68647 54%,#65391c)}
+#tabs button[data-finish=previous]:before{background:linear-gradient(135deg,#898882,#353c47)}
+.light{display:flex;align-items:center;gap:12px;margin-top:20px}.light label{margin:0}.light input{width:100%;min-width:50px;accent-color:#edcd92}
+@media(max-width:450px){footer button{padding:8px 10px;font-size:12px}#tabs button{padding:9px 6px}header span{letter-spacing:.5px}}
+</style>
+<main><section><div id="shadow"></div><canvas id="v" tabindex="0" aria-label="Rotatable model, use arrow keys to rotate"></canvas>
+<div id="fallback">Enable WebGL 2 in your browser to inspect this model.</div>
+<header><strong><svg width="33" height="33" viewBox="0 0 32 32"><path fill="#18363b" d="M2 8 16 0l14 8-14 8zM2 11l12 7v14L2 25z"/><path fill="#aa681c" d="m18 18 12-7v7l-12 7zM18 28l6-3.5v4L18 32z"/></svg>Forge3D</strong><span id="badge">Mobile asset</span></header>
+<footer><span>Drag to orbit · Scroll to zoom</span><div class="row"><button id="spin">Auto rotate</button><button id="wire">Wireframe</button><button id="reset">Reset</button></div></footer>
+</section><aside>
+<small>Forge3D &nbsp; / &nbsp; Material studio</small><h1 id="title">Gilded vessel</h1>
+<div class="row" id="tabs"></div><div class="refrow"><img id="ref" alt="Reference image"><div id="process"></div></div>
+<label>Level of detail</label><div id="levels" class="row"></div>
+<div class="light"><label for="light">Lighting</label><input id="light" type="range" min="-160" max="160" value="0"></div>
+<div class="stats" aria-live="polite"><div>Triangles<b id="tri"></b></div><div>Vertices<b id="verts"></b></div><div>Texture edge<b id="edge"></b></div><div>All maps · ASTC est.<b id="memory"></b></div></div>
+<div id="qa" title="Overlap of the sampled radius profile with the simplified ring profile. This excludes angular faceting, material appearance and the hidden side."></div><p id="hint"></p>
+</aside></main>
+<script>
+const scene=__SCENE__;
+const studio=!!scene.assets[0].generation.finish;
+const finishes={
+ low:['Low preset','Travel size','The low preset uses 256 px textures and a 250-triangle ceiling. Try LOD2 to inspect the smallest model.'],
+ celestial:['Celestial','Astral gold','Sapphire enamel, raised gold stars and turquoise inlays. The front and back share a single pattern.'],
+ antique:['Antique','Verdigris','Crackled green glaze and weathered brass. Rotate the light to inspect the worn edges.'],
+ source:['Original colors','Gilded vessel','The original image wrapped around a clean profile. The visible half repeats on the back.'],
+ previous:['Before','Previous build','The earlier baked model under the same lighting. Compare the bands and the base at each level.']
+};
+function finishKey(i){
+ const a=scene.assets[i];
+ return a.generation.finish==='celestial' && a.size===256 && a.levels[0].triangles<=250?'low':a.generation.finish||'previous'
+}
+function info(i){return finishes[finishKey(i)]}
+const $=id=>document.getElementById(id), canvas=$('v'), gl=canvas.getContext('webgl2',{antialias:true,alpha:true,preserveDrawingBuffer:true});
+$('ref').src='data:image/png;base64,'+scene.ref;
+if(!gl){$('fallback').style.display='block';throw Error("WebGL2 unavailable")}
+const program=gl.createProgram();
+function shader(type,code){let sh=gl.createShader(type);gl.shaderSource(sh,code);gl.compileShader(sh);if(!gl.getShaderParameter(sh,gl.COMPILE_STATUS)) throw Error(gl.getShaderInfoLog(sh)); gl.attachShader(program,sh)}
+shader(gl.VERTEX_SHADER,`#version 300 es
+layout(location=0) in vec3 p;layout(location=1) in vec3 n;layout(location=2) in vec2 tex;
+layout(location=3) in vec4 tangent; uniform vec4 cam;out vec3 N;out vec2 uv;out vec4 T;
+void main(){float a=cam.x,b=cam.y; mat3 r=mat3(1,0,0,0,cos(b),sin(b),0,-sin(b),cos(b))*mat3(cos(a),0,-sin(a),0,1,0,sin(a),0,cos(a));
+vec3 t=r*p;gl_Position=vec4(t.x*cam.z,t.y*cam.w,-t.z,1.);N=r*n;T=vec4(r*tangent.xyz,tangent.w);uv=tex;}`);
+shader(gl.FRAGMENT_SHADER,`#version 300 es
+precision highp float;
+in vec3 N;in vec2 uv;in vec4 T;
+uniform sampler2D albedo,normalMap,orm;
+uniform bool lines;
+uniform float lightAngle;
+out vec4 color;
+float softbox(vec3 r,vec3 axis,vec2 scale,float blur) {
+ vec3 a=normalize(axis), x=normalize(cross(a,vec3(0,1,0))), y=cross(a,x);
+ vec2 p=abs(vec2(dot(r,x),dot(r,y)))/max(.001,dot(r,a));
+ vec2 edge=smoothstep(max(vec2(0.),scale-blur),scale+blur,p);
+ return (1.-edge.x)*(1.-edge.y);
+}
+vec3 environment(vec3 r,float rough){
+ float w=.015+rough*rough*2.;
+ vec3 env=mix(vec3(.09,.085,.085),vec3(.51,.65,.85),r.y*.5+.5);
+ env+=vec3(1.,.81,.56)*pow(1.-abs(r.y+.25)*.8,8.)*.52;
+ env+=vec3(1.,.92,.79)*softbox(r,vec3(-.92,.63,.4),vec2(.23,.72),w)*4.4;
+ env+=vec3(.63,.86,1.)*softbox(r,vec3(1.,.2,-.67),vec2(.14,.87),w)*4.1;
+ env+=vec3(1.,.65,.36)*softbox(r,vec3(-.7,.42,-.94),vec2(.24,1.04),w)*3.6;
+ env+=vec3(.93,.98,1.)*softbox(r,vec3(.45,1.,-.14),vec2(.83,.23),w)*2.7;
+ return env;
+}
+void main(){
+ if(lines){color=vec4(.6,1.,.98,.75);return;}
+ vec3 normal=normalize(N),t=normalize(T.xyz-normal*dot(N,T.xyz));
+ vec3 b=cross(normal,t)*T.w;
+ vec3 bump=texture(normalMap,uv).xyz*2.-1.;
+ vec3 n=normalize(mat3(t,b,normal)*bump);
+ vec3 al=pow(texture(albedo,uv).rgb,vec3(2.2));
+ vec3 packedMap=texture(orm,uv).rgb;
+ float ao=packedMap.r,rough=max(.12,packedMap.g),metal=packedMap.b;
+ float c=cos(lightAngle),s=sin(lightAngle);
+ mat3 turn=mat3(c,0,-s,0,1,0,s,0,c);
+ vec3 V=vec3(0.,0.,1.);
+ float NoV=max(.001,dot(n,V));
+ vec3 L=normalize(vec3(-.7,.95,.72));
+ float key=max(dot(turn*n,L),0.);
+ float rim=max(dot(turn*n,normalize(vec3(.83,.5,-.4))),0.);
+ vec3 f0=mix(vec3(.039),al,metal);
+ vec3 F=f0+(1.-f0)*pow(1.-NoV,5.);
+ vec3 fill=mix(vec3(.31,.285,.26),vec3(.56,.65,.78),n.y*.5+.5);
+ vec3 diffuse=(fill+vec3(1.55,1.36,1.1)*key+vec3(.43,.69,1.)*rim)*al;
+ vec3 reflected=environment(turn*reflect(-V,n),rough);
+ vec3 radiance=(diffuse*(1.-metal*.74)*(1.-F)+reflected*F*(1.-rough*.52))*ao;
+ // Soft shoulder keeps polished edges bright without clipping enamel to white.
+ radiance*=1.08;
+ vec3 linear=radiance*(1.+radiance*.13)/(1.+radiance*.91);
+ color=vec4(pow(max(linear,vec3(0.)),vec3(.4545)),1.);
+}
+`);
+gl.linkProgram(program);if(!gl.getProgramParameter(program,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(program));gl.useProgram(program);
+let cam=gl.getUniformLocation(program,'cam'),lines=gl.getUniformLocation(program,'lines');
+function buf(type){let b=gl.createBuffer();gl.bindBuffer(type,b);return b}
+let vs=[0,1,2,3].map(i=>{let b=buf(gl.ARRAY_BUFFER);gl.enableVertexAttribArray(i);gl.vertexAttribPointer(i,[3,3,2,4][i],gl.FLOAT,false,0,0);return b}),ib=buf(gl.ELEMENT_ARRAY_BUFFER),wire=buf(gl.ELEMENT_ARRAY_BUFFER);
+const light=gl.getUniformLocation(program,'lightAngle');
+const textures=['albedo','normalMap','orm'].map((name,i)=>{
+ gl.activeTexture(gl.TEXTURE0+i);
+ const tex=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,tex);
+ gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR);
+ gl.uniform1i(gl.getUniformLocation(program,name),i);
+ return tex;
+});
+$('light').oninput=()=>draw();
+gl.enable(gl.DEPTH_TEST);gl.enable(gl.BLEND);gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);gl.clearColor(0,0,0,0);
+let yaw=-.085,pitch=.145,zoom=1,spinning=false,wires=false,drag,active=-1,level=0,count=0;
+function draw(){
+ let w=Math.round(canvas.clientWidth*Math.min(2,devicePixelRatio)),h=Math.round(canvas.clientHeight*Math.min(2,devicePixelRatio));
+ if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h}gl.viewport(0,0,w,h);
+ gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);let scale=Math.min(w*1.84,h*1.41)*zoom;
+ $('shadow').style.bottom=(44.3-scale/h*25.5)+'%';$('shadow').style.opacity=String(Math.max(0,1-Math.abs(pitch)*.88));
+ gl.uniform1f(light,Number($("light").value)*Math.PI/180);gl.uniform4f(cam,yaw,pitch,scale/w,scale/h);gl.uniform1i(lines,0);
+ gl.enable(gl.POLYGON_OFFSET_FILL);gl.polygonOffset(1,1);gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,ib);gl.drawElements(gl.TRIANGLES,count,gl.UNSIGNED_INT,0);
+ if(wires){gl.disable(gl.POLYGON_OFFSET_FILL);gl.uniform1i(lines,1);gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,wire);gl.drawElements(gl.LINES,count*2,gl.UNSIGNED_INT,0)}
+}
+function bytes(s){return Uint8Array.from(atob(s),c=>c.charCodeAt(0))}
+function button(parent,txt,fn){let b=document.createElement('button');b.textContent=txt;b.onclick=fn;$(parent).appendChild(b)}
+function pressed(id,state){$(id).setAttribute('aria-pressed',state)}
+function choose(index,lod){
+ const asset=scene.assets[index], m=asset.levels[lod];
+ if(index!==active){
+  active=index;document.body.dataset.ready='loading';canvas.style.visibility='hidden';
+  Promise.all(asset.maps.map(url=>{const im=new Image();im.src=url;return im.decode().then(()=>im)})).then(images=>{
+   if(active!==index)return;
+   images.forEach((im,i)=>{gl.activeTexture(gl.TEXTURE0+i);gl.bindTexture(gl.TEXTURE_2D,textures[i]);
+    gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,im);gl.generateMipmap(gl.TEXTURE_2D)});
+   draw();canvas.style.visibility='visible';document.body.dataset.ready='yes'
+  }).catch(()=>{$('hint').textContent='Failed to open embedded textures.'});
+  $('levels').replaceChildren();asset.levels.forEach((v,i)=>button('levels',v.label,()=>choose(index,i)));
+ }
+ level=lod; [m.p,m.n,m.uv,m.tangent].forEach((v,i)=>{gl.bindBuffer(gl.ARRAY_BUFFER,vs[i]);gl.bufferData(gl.ARRAY_BUFFER,bytes(v),gl.STATIC_DRAW)});
+ let t=new Uint32Array(bytes(m.idx).buffer), edges=new Uint32Array(2*t.length);count=t.length;
+ for(let i=0;i<count;i+=3)edges.set([t[i],t[i+1],t[i+1],t[i+2],t[i+2],t[i]],2*i);
+ for(let [b,d] of [[ib,t],[wire,edges]]){gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,b);gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,d,gl.STATIC_DRAW)}
+ for(let [p,num] of [['levels',lod],['tabs',index]])Array.from($(p).children).forEach((b,i)=>b.setAttribute('aria-pressed',i===num));
+ if(studio){
+  const [label,title,desc]=info(index);
+  $('title').textContent=title;$('process').textContent=desc;$('badge').textContent=label+' / '+m.label;
+ }else{
+  $('process').textContent=index===0?'Image reconstructed by revolving the segmented outline.':'Mesh simplified with baked textures.';
+  $('badge').textContent=(index===0?'Image to 3D':'Mesh to mobile')+' / '+m.label;
+ }
+ $('tri').textContent=m.triangles.toLocaleString('en-US');$('verts').textContent=m.vertices.toLocaleString('en-US');$('edge').textContent=asset.size+' px';$('memory').textContent=(asset.memory/1048576).toFixed(2)+' MiB';
+ $('qa').textContent='Blender QA · '+asset.qa.verdict+'   '+(asset.qa.score??'–')+' / 100';
+ if(asset.generation.profile_iou)$('qa').textContent='Profile overlap · '+(asset.generation.profile_iou[lod]*100).toFixed(1)+'%';
+ $('hint').textContent=asset.warnings.find(s=>s.startsWith(m.label+' '))||'Studio lighting uses the exported material maps. Memory assumes ASTC with mipmaps.'; draw();
+}
+scene.assets.forEach((x,i)=>button('tabs',studio?info(i)[0]:i===0?'From image':'From mesh',()=>choose(i,Math.min(level,x.levels.length-1))));
+Array.from($('tabs').children).forEach((button,i)=>button.dataset.finish=finishKey(i));
+function spin(on){spinning=on;pressed('spin',on)}
+$('spin').onclick=()=>spin(!spinning);$('wire').onclick=()=>{wires=!wires;pressed('wire',wires);draw()};
+$('reset').onclick=()=>{$('light').value=0;yaw=-.085;pitch=.145;zoom=1;spin(false);wires=false;pressed('wire',false);choose(active,0)};
+canvas.onpointerdown=e=>{canvas.setPointerCapture(e.pointerId);drag=[e.clientX,e.clientY];spin(false)};
+canvas.onpointermove=e=>{if(!drag)return;yaw+=(e.clientX-drag[0])*.012;pitch=Math.max(-1.45,Math.min(1.45,pitch+(e.clientY-drag[1])*.01));drag=[e.clientX,e.clientY];draw()};
+canvas.onlostpointercapture=()=>drag=null;canvas.onwheel=e=>{e.preventDefault();zoom=Math.max(.55,Math.min(1.8,zoom-e.deltaY*.001));draw()};
+canvas.onkeydown=e=>{if(e.key.startsWith('Arrow')){e.preventDefault();yaw+=e.key==='ArrowLeft'?-.14:e.key==='ArrowRight'?.14:0;pitch+=e.key==='ArrowUp'?-.1:e.key==='ArrowDown'?.1:0;draw()}};
+window.addEventListener('resize',draw);let last=performance.now();function tick(t){if(spinning){yaw+=Math.min(50,t-last)*.00065;draw()}last=t;requestAnimationFrame(tick)}
+choose(0,0);spin(false);pressed('wire',false);requestAnimationFrame(tick);
+</script></html>

@@ -13,7 +13,7 @@ using UnityEngine;
 /// Drop this script into any Unity 6 project's Assets/Editor/ folder.
 /// Any Forge3D exported folder containing asset_manifest.json + <name>.fbx + textures/
 /// will be automatically configured for Mobile URP (ASTC, 4-bone skinning, Humanoid/Generic
-/// rig, Medium compression, Read/Write Off) and can be turned into a 3-LOD Mobile Prefab via:
+/// rig, Medium compression, Read/Write Off) and can be turned into a 1–4 LOD Mobile Prefab via:
 ///   Tools -> Forge3D -> Build Mobile Prefab
 /// </summary>
 public class Forge3DMobileImporter : AssetPostprocessor
@@ -108,6 +108,7 @@ public class Forge3DMobileImporter : AssetPostprocessor
     private class Forge3DManifest
     {
         public string schema_version;
+        public string device;
         public string name;
         public string type;
         public string style;
@@ -456,6 +457,9 @@ public class Forge3DMobileImporter : AssetPostprocessor
         if (manifest == null)
             return null;
 
+        // The bundle also contains editing copies. Only build the manifest's runtime FBX.
+        if (!string.Equals(Path.GetFileName(fbxAssetPath), manifest.fbx_file, StringComparison.OrdinalIgnoreCase))
+            return null;
         GameObject fbxPrefab = AssetDatabase.LoadAssetAtPath<GameObject>(fbxAssetPath);
         if (fbxPrefab == null)
         {
@@ -477,10 +481,25 @@ public class Forge3DMobileImporter : AssetPostprocessor
 
         try
         {
-            // Collect LOD0, LOD1, LOD2 renderers and optional _COL collider
-            var lod0Renderers = new List<Renderer>();
-            var lod1Renderers = new List<Renderer>();
-            var lod2Renderers = new List<Renderer>();
+            string[] names = manifest.lods?.names;
+            float[] heights = manifest.lods?.screen_relative_heights;
+            if (names == null || names.Length < 1 || names.Length > 4 ||
+                heights == null || heights.Length != names.Length)
+            {
+                Debug.LogError($"[Forge3D] Invalid LOD names or screen heights on {assetName}. Re-export the asset.");
+                return null;
+            }
+            var groups = new Dictionary<string, List<Renderer>>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < names.Length; i++)
+            {
+                if (string.IsNullOrEmpty(names[i]) || groups.ContainsKey(names[i]) ||
+                    !(heights[i] > 0f && heights[i] < (i == 0 ? 1f : heights[i - 1])))
+                {
+                    Debug.LogError($"[Forge3D] Invalid LOD{i} on {assetName}.");
+                    return null;
+                }
+                groups.Add(names[i], new List<Renderer>());
+            }
 
             Renderer[] allRenderers = root.GetComponentsInChildren<Renderer>(true);
             foreach (Renderer r in allRenderers)
@@ -521,44 +540,36 @@ public class Forge3DMobileImporter : AssetPostprocessor
                     r.sharedMaterials = mats;
                 }
 
-                if (rName.EndsWith("LOD0"))
-                    lod0Renderers.Add(r);
-                else if (rName.EndsWith("LOD1"))
-                    lod1Renderers.Add(r);
-                else if (rName.EndsWith("LOD2"))
-                    lod2Renderers.Add(r);
-                else
-                    lod0Renderers.Add(r);
+                if (!groups.TryGetValue(rName, out var group))
+                {
+                    Debug.LogError($"[Forge3D] Unexpected renderer {r.name} on {assetName}.");
+                    return null;
+                }
+                group.Add(r);
             }
 
-            // 3. Attach 3-level LODGroup
+            var levels = new LOD[names.Length];
+            for (int i = 0; i < names.Length; i++)
+            {
+                var renderers = groups[names[i]];
+                if (renderers.Count == 0)
+                {
+                    Debug.LogError($"[Forge3D] Missing renderer {names[i]} on {assetName}.");
+                    return null;
+                }
+                levels[i] = new LOD(heights[i], renderers.ToArray());
+            }
             LODGroup lodGroup = root.GetComponent<LODGroup>();
             if (lodGroup == null)
                 lodGroup = root.AddComponent<LODGroup>();
-
-            float[] heights = (manifest.lods != null && manifest.lods.screen_relative_heights != null && manifest.lods.screen_relative_heights.Length >= 3)
-                ? manifest.lods.screen_relative_heights
-                : new float[] { 0.50f, 0.20f, 0.05f };
-
-            var lodList = new List<LOD>();
-            if (lod0Renderers.Count > 0)
-                lodList.Add(new LOD(heights[0], lod0Renderers.ToArray()));
-            if (lod1Renderers.Count > 0)
-                lodList.Add(new LOD(heights[1], lod1Renderers.ToArray()));
-            if (lod2Renderers.Count > 0)
-                lodList.Add(new LOD(heights[2], lod2Renderers.ToArray()));
-
-            if (lodList.Count > 0)
-            {
-                lodGroup.SetLODs(lodList.ToArray());
-                lodGroup.RecalculateBounds();
-            }
+            lodGroup.SetLODs(levels);
+            lodGroup.RecalculateBounds();
 
             // 4. Save Mobile Prefab
             string prefabAssetPath = $"{folderAssetPath}/{assetName}_Mobile.prefab";
             GameObject savedPrefab = PrefabUtility.SaveAsPrefabAsset(root, prefabAssetPath);
             AssetDatabase.SaveAssets();
-            Debug.Log($"[Forge3D] Saved Mobile Prefab: {prefabAssetPath} (LODs={lodList.Count}, Material={(mat != null ? mat.name : "None")})");
+            Debug.Log($"[Forge3D] Saved Mobile Prefab: {prefabAssetPath} (LODs={levels.Length}, Material={(mat != null ? mat.name : "None")})");
             return savedPrefab;
         }
         finally
@@ -611,7 +622,20 @@ public class Forge3DMobileImporter : AssetPostprocessor
             if (mat.HasProperty("_MainTex")) mat.SetTexture("_MainTex", albedoTex);
         }
 
-        if (normalTex != null && !isFaceted)
+        bool simple = manifest.device == "low" && (isFaceted || isStylizedQuad)
+            && !manifest.preserved_trim_uvs && emissionTex == null && mat.shader.name == "Forge3D/StylizedMobile";
+        if (simple)
+            mat.EnableKeyword("_FORGE_SIMPLE");
+        else
+            mat.DisableKeyword("_FORGE_SIMPLE");
+
+        // Rebuilds may change tiers. Clear previously assigned maps and keywords.
+        foreach (string key in new[] { "_BumpMap", "_MetallicGlossMap", "_OcclusionMap", "_EmissionMap" })
+            if (mat.HasProperty(key)) mat.SetTexture(key, null);
+        foreach (string key in new[] { "_NORMALMAP", "_METALLICSPECGLOSSMAP", "_OCCLUSIONMAP", "_EMISSION" })
+            mat.DisableKeyword(key);
+
+        if (normalTex != null && !simple && (!isFaceted || manifest.preserved_trim_uvs))
         {
             if (mat.HasProperty("_BumpMap"))
             {
@@ -628,8 +652,9 @@ public class Forge3DMobileImporter : AssetPostprocessor
             mat.EnableKeyword("_EMISSION");
         }
 
-        if (isFaceted || isStylizedQuad)
+        if ((isFaceted || isStylizedQuad) && !manifest.preserved_trim_uvs)
         {
+            if (mat.HasProperty("_Metallic")) mat.SetFloat("_Metallic", 0f);
             if (mat.HasProperty("_Smoothness")) mat.SetFloat("_Smoothness", isFaceted ? 0.2f : 0.35f);
             if (aoTex != null && mat.HasProperty("_OcclusionMap"))
             {
@@ -646,7 +671,8 @@ public class Forge3DMobileImporter : AssetPostprocessor
             }
             if (mat.HasProperty("_OcclusionMap"))
             {
-                mat.SetTexture("_OcclusionMap", aoTex != null ? aoTex : maskTex);
+                mat.SetTexture("_OcclusionMap", maskTex);
+                mat.EnableKeyword("_OCCLUSIONMAP");
             }
             if (mat.HasProperty("_OcclusionStrength")) mat.SetFloat("_OcclusionStrength", 1.0f);
             // In URP/Lit with _MetallicGlossMap bound, _Smoothness multiplies the map's Alpha channel
@@ -824,9 +850,9 @@ public class Forge3DMobileImporter : AssetPostprocessor
 
                 LOD[] lods = lg.GetLODs();
                 Debug.Log($"[Forge3D Verify] {manifest.name} LODGroup lodCount == {lods.Length}");
-                if (lods.Length < 3)
+                if (lods.Length != manifest.lods.names.Length)
                 {
-                    Debug.LogError($"[Forge3D Verify] FAIL: Expected 3 LODs on {prefab.name}, got {lods.Length}");
+                    Debug.LogError($"[Forge3D Verify] FAIL: Expected {manifest.lods.names.Length} LODs on {prefab.name}, got {lods.Length}");
                     allOk = false;
                 }
                 else
@@ -835,9 +861,10 @@ public class Forge3DMobileImporter : AssetPostprocessor
                     {
                         int rc = lods[i].renderers != null ? lods[i].renderers.Length : 0;
                         Debug.Log($"[Forge3D Verify] {manifest.name} LOD{i}: renderers={rc}, screenHeight={lods[i].screenRelativeTransitionHeight:F2}");
-                        if (rc == 0)
+                        if (rc == 0 || !Mathf.Approximately(lods[i].screenRelativeTransitionHeight, manifest.lods.screen_relative_heights[i]) ||
+                            lods[i].renderers.Any(r => r == null || !string.Equals(r.name, manifest.lods.names[i], StringComparison.OrdinalIgnoreCase)))
                         {
-                            Debug.LogError($"[Forge3D Verify] FAIL: LOD{i} has 0 renderers on {prefab.name}");
+                            Debug.LogError($"[Forge3D Verify] FAIL: LOD{i} has incorrect renderers or threshold on {prefab.name}");
                             allOk = false;
                         }
                     }

@@ -8,6 +8,10 @@ python forge3d.py --list-profiles
 
 ---
 
+For `--device low`, `--glb-lods`, `--trim-dir`, `--ref-rig` and `--slot`, see [Mobile materials](MOBILE_MATERIALS.md).
+
+For image input and local reconstruction, see [Image to mobile asset](IMAGE_TO_3D.md).
+
 ## Asset Profiles
 
 Pass `--profile <name>` to set target triangle budgets, texture resolution, height normalization, and the appropriate auto-rigging / collider strategy.

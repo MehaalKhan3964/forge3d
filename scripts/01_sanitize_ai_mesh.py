@@ -28,7 +28,8 @@ import bmesh
 import bpy
 import mathutils
 import numpy as np
-from scipy import ndimage
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from forge_filters import keep_components, solidify
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
@@ -768,17 +769,7 @@ def solidify_hollow_shell(
     idx = np.clip(np.rint((co - bmin) / vs).astype(int), 0, shape - 1)
     grid[idx[:, 0], idx[:, 1], idx[:, 2]] = True
 
-    if humanoid_mode:
-        # Seal 1-voxel discretization gaps -> fill every horizontal Z-slice + 3D cavities -> erode back
-        grid_d = ndimage.binary_dilation(grid, iterations=1)
-        solid = np.empty_like(grid_d)
-        for k in range(shape[2]):
-            solid[:, :, k] = ndimage.binary_fill_holes(grid_d[:, :, k])
-        solid = ndimage.binary_fill_holes(solid)
-        solid = ndimage.binary_erosion(solid, iterations=1)
-    else:
-        # Non-humanoids: only fill genuinely enclosed 3D interior pockets without outer inflation
-        solid = ndimage.binary_fill_holes(grid)
+    solid = solidify(grid, humanoid_mode)
 
     solid_vol = float(solid.sum()) * (vs ** 3)
     if vol_before > 1e-9 and solid_vol < vol_before * 1.15:
@@ -798,12 +789,7 @@ def solidify_hollow_shell(
         }
 
     # Keep only significant solid components (>= 0.3% of largest solid component)
-    lbl, n_c = ndimage.label(solid)
-    if n_c > 1:
-        sizes = np.bincount(lbl.ravel())
-        sizes[0] = 0
-        keep = sizes >= max(sizes.max() * 0.003, 30)
-        solid = keep[lbl]
+    solid = keep_components(solid)
 
     # Vectorized extraction of exact exterior voxel boundary quads (100% outward-facing)
     p = np.pad(solid, 1, mode="constant", constant_values=False)
