@@ -34,3 +34,4 @@ Thumbs.db
 !docs/examples/*.png
 !docs/examples/*.gif
 !docs/examples/*.json
+!docs/studio/*.glb

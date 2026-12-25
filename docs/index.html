@@ -1,5 +1,8 @@
 <!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Forge3D · Mobile prop viewer</title>
+<title>Forge3D · Material Studio</title>
+<meta name="description" content="Rotate a Blender prop, inspect its wireframe and compare three detail levels. Download the model as a GLB.">
+<meta property="og:image" content="https://mehaalkhan3964.github.io/forge3d/media/forge3d.png">
+<meta name="theme-color" content="#101821">
 <style>
 *{box-sizing:border-box}body{margin:0;background:#111c24;color:#f0f5f5;font:15px 'Segoe UI',sans-serif}
 main{display:grid;grid-template-columns:1fr minmax(350px,32%);min-height:100vh}
@@ -42,28 +45,38 @@ footer button{background:#14202eaa;border-color:#ffffff36}footer button:hover{ba
 #tabs button[data-finish=previous]:before{background:linear-gradient(135deg,#898882,#353c47)}
 .light{display:flex;align-items:center;gap:12px;margin-top:20px}.light label{margin:0}.light input{width:100%;min-width:50px;accent-color:#edcd92}
 @media(max-width:450px){footer button{padding:8px 10px;font-size:12px}#tabs button{padding:9px 6px}header span{letter-spacing:.5px}}
+nav,.links{display:flex;align-items:center;justify-content:space-between;gap:10px}
+a{color:#eed4a7;font-size:13px;font-weight:600;text-decoration:none}
+a:hover{text-decoration:underline}#download{padding:9px 12px;border:1px solid #edcd9280;border-radius:6px}
+.links{margin-top:16px;flex-wrap:wrap}#hint{margin:4px 0 0}#ref{width:72px;height:72px}
+label{margin:16px 0 8px}.light{margin-top:16px}.stats{padding:13px 0;gap:10px;margin:16px 0}
+h1{margin:10px 0 18px}#fallback{font:18px/1.6 "Segoe UI",sans-serif}
+@media(min-width:791px){section{position:sticky;top:0;min-height:0;height:100dvh}aside{padding:24px clamp(24px,3vw,54px)}}
+@media(max-width:790px){aside{padding:22px 24px}section{height:52dvh;min-height:340px}h1{font-size:34px}.refrow{margin:14px 0 0}}
+@media(max-width:390px){aside{padding:18px 16px}header span{font-size:9px}#tabs button{font-size:12px}}
 </style>
 <main><section><div id="shadow"></div><canvas id="v" tabindex="0" aria-label="Rotatable model, use arrow keys to rotate"></canvas>
 <div id="fallback">Enable WebGL 2 in your browser to inspect this model.</div>
 <header><strong><svg width="33" height="33" viewBox="0 0 32 32"><path fill="#18363b" d="M2 8 16 0l14 8-14 8zM2 11l12 7v14L2 25z"/><path fill="#aa681c" d="m18 18 12-7v7l-12 7zM18 28l6-3.5v4L18 32z"/></svg>Forge3D</strong><span id="badge">Mobile asset</span></header>
 <footer><span>Drag to orbit · Scroll to zoom</span><div class="row"><button id="spin">Auto rotate</button><button id="wire">Wireframe</button><button id="reset">Reset</button></div></footer>
 </section><aside>
-<small>Forge3D &nbsp; / &nbsp; Material studio</small><h1 id="title">Gilded vessel</h1>
+<nav><small>Material studio</small><a href="https://github.com/MehaalKhan3964/forge3d">GitHub &#8599;</a></nav><h1 id="title">Gilded vessel</h1>
 <div class="row" id="tabs"></div><div class="refrow"><img id="ref" alt="Reference image"><div id="process"></div></div>
 <label>Level of detail</label><div id="levels" class="row"></div>
 <div class="light"><label for="light">Lighting</label><input id="light" type="range" min="-160" max="160" value="0"></div>
 <div class="stats" aria-live="polite"><div>Triangles<b id="tri"></b></div><div>Vertices<b id="verts"></b></div><div>Texture edge<b id="edge"></b></div><div>All maps · ASTC est.<b id="memory"></b></div></div>
 <div id="qa" title="Overlap of the sampled radius profile with the simplified ring profile. This excludes angular faceting, material appearance and the hidden side."></div><p id="hint"></p>
+<div class="links"><a id="download" download hidden>Download GLB · LOD0</a><a href="https://github.com/MehaalKhan3964/forge3d/blob/main/examples/STUDIO.md">Build guide &#8599;</a></div>
 </aside></main>
+<script src="studio/scene.js"></script>
 <script>
-const scene=__SCENE__;
 const studio=!!scene.assets[0].generation.finish;
 const finishes={
- low:['Low preset','Travel size','The low preset uses 256 px textures and a 250-triangle ceiling. Try LOD2 to inspect the smallest model.'],
+ low:['Low preset','Low preset','The same gold finish at 256 px. Switch to LOD2 and turn on the wireframe to see which 56 triangles remain.'],
  celestial:['Celestial','Astral gold','Sapphire enamel, raised gold stars and turquoise inlays. The front and back share a single pattern.'],
  antique:['Antique','Verdigris','Crackled green glaze and weathered brass. Rotate the light to inspect the worn edges.'],
- source:['Original colors','Gilded vessel','The original image wrapped around a clean profile. The visible half repeats on the back.'],
- previous:['Before','Previous build','The earlier baked model under the same lighting. Compare the bands and the base at each level.']
+ source:['Source colors','Gilded vessel','The original image wrapped around a clean profile. The visible half repeats on the back.'],
+ previous:['First bake','First bake','The first bake used general mesh simplification. Check the gold bands against the source colors at LOD1.']
 };
 function finishKey(i){
  const a=scene.assets[i];
@@ -71,7 +84,7 @@ function finishKey(i){
 }
 function info(i){return finishes[finishKey(i)]}
 const $=id=>document.getElementById(id), canvas=$('v'), gl=canvas.getContext('webgl2',{antialias:true,alpha:true,preserveDrawingBuffer:true});
-$('ref').src='data:image/png;base64,'+scene.ref;
+$('ref').src=scene.ref;
 if(!gl){$('fallback').style.display='block';throw Error("WebGL2 unavailable")}
 const program=gl.createProgram();
 function shader(type,code){let sh=gl.createShader(type);gl.shaderSource(sh,code);gl.compileShader(sh);if(!gl.getShaderParameter(sh,gl.COMPILE_STATUS)) throw Error(gl.getShaderInfoLog(sh)); gl.attachShader(program,sh)}
@@ -158,16 +171,41 @@ function draw(){
 function bytes(s){return Uint8Array.from(atob(s),c=>c.charCodeAt(0))}
 function button(parent,txt,fn){let b=document.createElement('button');b.textContent=txt;b.onclick=fn;$(parent).appendChild(b)}
 function pressed(id,state){$(id).setAttribute('aria-pressed',state)}
+async function loadMaps(asset){
+ const decode = async url => {
+  const image=new Image();
+  image.src=url;
+  await image.decode();
+  return image;
+ };
+ if(!asset.url)return Promise.all(asset.maps.map(decode));
+ // The GLB is both the downloadable sample and the texture source.
+ const response=await fetch(asset.url);
+ if(!response.ok)throw Error(response.status);
+ const blob=await response.blob();
+ return Promise.all(asset.maps.map(async ([offset,size,mime])=>{
+  const start=asset.binaryOffset+offset;
+  const url=URL.createObjectURL(blob.slice(start,start+size,mime));
+  try{return await decode(url)}finally{URL.revokeObjectURL(url)}
+ }));
+}
 function choose(index,lod){
  const asset=scene.assets[index], m=asset.levels[lod];
  if(index!==active){
   active=index;document.body.dataset.ready='loading';canvas.style.visibility='hidden';
-  Promise.all(asset.maps.map(url=>{const im=new Image();im.src=url;return im.decode().then(()=>im)})).then(images=>{
+  $('download').hidden=!asset.url;
+  if(asset.url)$('download').href=asset.url;
+  $('fallback').style.display='none';
+  loadMaps(asset).then(images=>{
    if(active!==index)return;
    images.forEach((im,i)=>{gl.activeTexture(gl.TEXTURE0+i);gl.bindTexture(gl.TEXTURE_2D,textures[i]);
     gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,im);gl.generateMipmap(gl.TEXTURE_2D)});
    draw();canvas.style.visibility='visible';document.body.dataset.ready='yes'
-  }).catch(()=>{$('hint').textContent='Failed to open embedded textures.'});
+  }).catch(()=>{
+   if(active!==index)return;
+   $('fallback').textContent='Could not load this model. Reload the page to try again.';
+   $('fallback').style.display='block';
+  });
   $('levels').replaceChildren();asset.levels.forEach((v,i)=>button('levels',v.label,()=>choose(index,i)));
  }
  level=lod; [m.p,m.n,m.uv,m.tangent].forEach((v,i)=>{gl.bindBuffer(gl.ARRAY_BUFFER,vs[i]);gl.bufferData(gl.ARRAY_BUFFER,bytes(v),gl.STATIC_DRAW)});
@@ -177,6 +215,7 @@ function choose(index,lod){
  for(let [p,num] of [['levels',lod],['tabs',index]])Array.from($(p).children).forEach((b,i)=>b.setAttribute('aria-pressed',i===num));
  if(studio){
   const [label,title,desc]=info(index);
+  if(asset.url && location.protocol!=='file:')history.replaceState(null,'','#'+finishKey(index));
   $('title').textContent=title;$('process').textContent=desc;$('badge').textContent=label+' / '+m.label;
  }else{
   $('process').textContent=index===0?'Image reconstructed by revolving the segmented outline.':'Mesh simplified with baked textures.';
@@ -189,13 +228,14 @@ function choose(index,lod){
 }
 scene.assets.forEach((x,i)=>button('tabs',studio?info(i)[0]:i===0?'From image':'From mesh',()=>choose(i,Math.min(level,x.levels.length-1))));
 Array.from($('tabs').children).forEach((button,i)=>button.dataset.finish=finishKey(i));
-function spin(on){spinning=on;pressed('spin',on)}
+let frame;function spin(on){spinning=on;pressed('spin',on);cancelAnimationFrame(frame);if(on){last=performance.now();frame=requestAnimationFrame(tick)}}
 $('spin').onclick=()=>spin(!spinning);$('wire').onclick=()=>{wires=!wires;pressed('wire',wires);draw()};
 $('reset').onclick=()=>{$('light').value=0;yaw=-.085;pitch=.145;zoom=1;spin(false);wires=false;pressed('wire',false);choose(active,0)};
 canvas.onpointerdown=e=>{canvas.setPointerCapture(e.pointerId);drag=[e.clientX,e.clientY];spin(false)};
 canvas.onpointermove=e=>{if(!drag)return;yaw+=(e.clientX-drag[0])*.012;pitch=Math.max(-1.45,Math.min(1.45,pitch+(e.clientY-drag[1])*.01));drag=[e.clientX,e.clientY];draw()};
 canvas.onlostpointercapture=()=>drag=null;canvas.onwheel=e=>{e.preventDefault();zoom=Math.max(.55,Math.min(1.8,zoom-e.deltaY*.001));draw()};
 canvas.onkeydown=e=>{if(e.key.startsWith('Arrow')){e.preventDefault();yaw+=e.key==='ArrowLeft'?-.14:e.key==='ArrowRight'?.14:0;pitch+=e.key==='ArrowUp'?-.1:e.key==='ArrowDown'?.1:0;draw()}};
-window.addEventListener('resize',draw);let last=performance.now();function tick(t){if(spinning){yaw+=Math.min(50,t-last)*.00065;draw()}last=t;requestAnimationFrame(tick)}
-choose(0,0);spin(false);pressed('wire',false);requestAnimationFrame(tick);
+window.addEventListener('resize',draw);let last=performance.now();function tick(t){if(!spinning)return;yaw+=Math.min(50,t-last)*.00065;draw();last=t;frame=requestAnimationFrame(tick)}
+const initial=studio?scene.assets.findIndex((_,i)=>finishKey(i)===location.hash.slice(1)):0;
+choose(Math.max(0,initial),0);spin(false);pressed('wire',false);
 </script></html>
