@@ -143,6 +143,7 @@ def run_blender_stage(
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
         prog="forge3d",
+        epilog="Launch the GUI with python forge3d.py studio or run python forge3d.py multiview --help",
         description="Forge3D: Convert an image (TripoSR, SPAR3D or lathe) or 3D mesh into a game-ready low-poly asset.",
     )
     ap.add_argument("input_model", nargs="?", default="", help="Input mesh (.glb/.gltf/.fbx/.obj) or image (.png/.jpg/.webp)")
@@ -222,6 +223,18 @@ def print_profiles(budgets_path: Path = BUDGETS_PATH) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["studio"]:
+        launcher = argparse.ArgumentParser(description="Open Forge3D Studio in a new Blender session.")
+        launcher.add_argument("--blender", default="")
+        opts = launcher.parse_args(argv[1:])
+        env = dict(os.environ, FORGE3D_HOST_PYTHON=sys.executable)
+        subprocess.Popen([find_blender(opts.blender), "--factory-startup",
+                          "--python", str(SCRIPTS_DIR / "studio.py")], env=env)
+        return 0
+    if argv[:1] == ["multiview"]:
+        from scripts.multiview import main as multiview_main
+        return multiview_main(argv[1:])
     ap = build_parser()
     args = ap.parse_args(argv)
 

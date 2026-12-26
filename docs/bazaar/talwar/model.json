@@ -1,89 +1,127 @@
 {
   "method": "Four-view silhouette loft",
+  "projection": "fused",
+  "profile": "weapon",
+  "device": "default",
+  "height": 0.85,
+  "oppositeIoU": {
+    "front_back": 0.9718,
+    "right_left": 0.9589
+  },
   "levels": [
     {
       "parts": [
         {
           "name": "Blade",
-          "vertices": 520,
-          "triangles": 662
+          "vertices": 559,
+          "triangles": 656
         },
         {
           "name": "Guard",
-          "vertices": 412,
-          "triangles": 546
+          "vertices": 492,
+          "triangles": 544
         },
         {
           "name": "Grip",
-          "vertices": 260,
-          "triangles": 362
+          "vertices": 308,
+          "triangles": 372
         },
         {
           "name": "Pommel",
-          "vertices": 292,
-          "triangles": 418
+          "vertices": 355,
+          "triangles": 420
         }
       ],
-      "vertices": 1484,
-      "triangles": 1988,
+      "vertices": 1714,
+      "triangles": 1992,
       "size": 1024,
-      "bytes": 901100
+      "bytes": 1096028,
+      "silhouetteIoU": {
+        "front": 0.982,
+        "right": 0.9642,
+        "back": 0.978,
+        "left": 0.9612
+      },
+      "atlasCoverage": 0.5562,
+      "triangleLimit": 2000,
+      "estimatedAstc6x6Bytes": 784720,
+      "geometryBytes": 66800
     },
     {
       "parts": [
         {
           "name": "Blade",
-          "vertices": 291,
-          "triangles": 330
+          "vertices": 310,
+          "triangles": 324
         },
         {
           "name": "Guard",
-          "vertices": 238,
-          "triangles": 272
+          "vertices": 277,
+          "triangles": 270
         },
         {
           "name": "Grip",
-          "vertices": 145,
-          "triangles": 178
+          "vertices": 170,
+          "triangles": 186
         },
         {
           "name": "Pommel",
-          "vertices": 159,
-          "triangles": 208
+          "vertices": 205,
+          "triangles": 212
         }
       ],
-      "vertices": 833,
-      "triangles": 988,
+      "vertices": 962,
+      "triangles": 992,
       "size": 512,
-      "bytes": 322868
+      "bytes": 398124,
+      "silhouetteIoU": {
+        "front": 0.9809,
+        "right": 0.9634,
+        "back": 0.9781,
+        "left": 0.9602
+      },
+      "atlasCoverage": 0.5572,
+      "triangleLimit": 1000,
+      "estimatedAstc6x6Bytes": 198528,
+      "geometryBytes": 36736
     },
     {
       "parts": [
         {
           "name": "Blade",
-          "vertices": 150,
-          "triangles": 148
+          "vertices": 151,
+          "triangles": 140
         },
         {
           "name": "Guard",
-          "vertices": 119,
-          "triangles": 122
+          "vertices": 142,
+          "triangles": 120
         },
         {
           "name": "Grip",
-          "vertices": 86,
-          "triangles": 78
+          "vertices": 111,
+          "triangles": 84
         },
         {
           "name": "Pommel",
-          "vertices": 89,
-          "triangles": 94
+          "vertices": 108,
+          "triangles": 96
         }
       ],
-      "vertices": 444,
-      "triangles": 442,
+      "vertices": 512,
+      "triangles": 440,
       "size": 256,
-      "bytes": 113344
+      "bytes": 129176,
+      "silhouetteIoU": {
+        "front": 0.9725,
+        "right": 0.9643,
+        "back": 0.9726,
+        "left": 0.9596
+      },
+      "atlasCoverage": 0.4883,
+      "triangleLimit": 450,
+      "estimatedAstc6x6Bytes": 50608,
+      "geometryBytes": 19024
     }
   ]
 }

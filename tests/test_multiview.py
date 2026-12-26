@@ -46,10 +46,11 @@ class MultiViewTest(unittest.TestCase):
 
     def test_shipped_assemblies(self):
         budgets = json.loads((ROOT/"config/budgets.json").read_text())["profiles"]
-        for key,profile,count in [("vendor","npc",3),("kiosk","prop",7),
+        for key,profile,count in [("vendor","npc",3),("mobile","npc",6),("kiosk","prop",7),
                                   ("talwar","weapon",4),("kettle","prop",4)]:
             folder = ROOT/"docs/bazaar"/key
-            self.assertTrue((folder/"views.png").is_file())
+            art = folder if key!="mobile" else folder.parent/"vendor"
+            self.assertTrue((art/"views.png").is_file())
             levels = json.loads((folder/"model.json").read_text())["levels"]
             self.assertEqual(len(levels),3)
             expected = [p["name"] for p in levels[0]["parts"]]
@@ -100,4 +101,8 @@ class MultiViewTest(unittest.TestCase):
                 self.assertEqual(vertices,level["vertices"])
                 self.assertLess(total,previous)
                 self.assertLessEqual(total,budgets[profile][f"lod{i}_max_tris"])
+                if key=="mobile":
+                    self.assertLessEqual(total,1200 >> i)
+                    self.assertLessEqual(level["size"],512 >> i)
+                    self.assertGreaterEqual(min(level["silhouetteIoU"].values()),.90)
                 previous = total

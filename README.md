@@ -4,16 +4,23 @@ Blender tools for building mobile game assets from meshes and images. Set a tria
 
 [**Multi-view gallery**](https://mehaalkhan3964.github.io/forge3d/bazaar/) &nbsp; · &nbsp; [Material studio](https://mehaalkhan3964.github.io/forge3d/) &nbsp; · &nbsp; [Low-end demo](https://mehaalkhan3964.github.io/forge3d/#low) &nbsp; · &nbsp; [Quick start](#quick-start) &nbsp; · &nbsp; [Unity importer](unity_package/)
 
+## Forge3D Studio
+
+[Open the Blender guide](examples/STUDIO_GUI.md) · [Example part layout](examples/standing-parts.json)
+
+Run `python forge3d.py studio` or double-click **Forge3D-Studio.cmd** on Windows after [setup](#quick-start). In Blender’s Forge3D sidebar, pick **Load editable chai vendor** and change the nose, smile or stance. For your own assets, convert a file or folder first, then edit regions, add procedural parts and export the selection as GLB.
+
 ## Old Bazaar
 
 [![Four exported 3D models. A chai vendor, a sun talwar, a two-storey chai shop and a lotus kettle.](docs/media/bazaar.png)](https://mehaalkhan3964.github.io/forge3d/bazaar/)
 
-Pick a drawing to match its camera angle. Use **Part** to isolate and download the vendor’s head, the blade, the shop awning or the kettle lid. Each GLB keeps the part in its assembled position.
+Pick a drawing to match its camera angle. Try **Explode** to see where pieces meet. Use **Part** to isolate and download the vendor’s head, the blade, the shop awning or the kettle lid. Each GLB keeps the part in its assembled position.
 
 | Asset | Parts | LOD0 triangles | LOD1 | LOD2 |
 |:--|--:|--:|--:|--:|
-| [Chai vendor](https://mehaalkhan3964.github.io/forge3d/bazaar/#vendor) | 3 | 3,496 | 1,796 | 798 |
-| [Sun talwar](https://mehaalkhan3964.github.io/forge3d/bazaar/#talwar) | 4 | 1,988 | 988 | 442 |
+| [Chai vendor](https://mehaalkhan3964.github.io/forge3d/bazaar/#vendor) | 3 | 3,498 | 1,798 | 798 |
+| [Vendor · Mobile](https://mehaalkhan3964.github.io/forge3d/bazaar/#mobile) | 6 | 1,194 | 594 | 292 |
+| [Sun talwar](https://mehaalkhan3964.github.io/forge3d/bazaar/#talwar) | 4 | 1,992 | 992 | 440 |
 | [Chai shop](https://mehaalkhan3964.github.io/forge3d/bazaar/#kiosk) | 7 | 2,400 | 1,590 | 634 |
 | [Lotus kettle](https://mehaalkhan3964.github.io/forge3d/bazaar/#kettle) | 4 | 3,900 | 1,850 | 676 |
 
@@ -43,6 +50,8 @@ git clone https://github.com/MehaalKhan3964/forge3d.git
 cd forge3d
 python -m pip install -r requirements.txt
 ```
+
+For four-view conversion, also run `python -m pip install "scikit-image>=0.21"`.
 
 **Build the small vessel** from the included image and mask. This runs on CPU without model weights.
 

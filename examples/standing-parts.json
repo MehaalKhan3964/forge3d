@@ -1,0 +1,26 @@
+{
+  "axis": "y",
+  "at": 0.33,
+  "first": "Head",
+  "second": {
+    "axis": "y",
+    "at": 0.657,
+    "first": {
+      "axis": "x",
+      "at": 0.2,
+      "first": "Arm.R",
+      "second": {
+        "axis": "x",
+        "at": 0.75,
+        "first": "Torso",
+        "second": "Arm.L"
+      }
+    },
+    "second": {
+      "axis": "x",
+      "at": 0.5,
+      "first": "Leg.R",
+      "second": "Leg.L"
+    }
+  }
+}

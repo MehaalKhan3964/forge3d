@@ -96,3 +96,6 @@ select{font:600 13px "Segoe UI",sans-serif;color:var(--ink);padding:8px 6px;bord
  #lod button{font-size:11px;padding:10px 5px}.download{font-size:11px;padding:12px 5px}
 }
 @media(max-width:365px){dd{font-size:14px}#lod{gap:2px}#lod button{padding:10px 4px}.caption h1{font-size:18px}}
+button:disabled{opacity:.46;cursor:default}
+@media(max-width:1180px){.toolbar span{display:none}}
+@media(max-width:350px){.toolbar button{padding:7px 6px}}

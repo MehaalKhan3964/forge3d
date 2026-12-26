@@ -3,6 +3,7 @@ import argparse
 from io import BytesIO
 import json
 from pathlib import Path
+import shutil
 import struct
 import re
 import subprocess
@@ -16,6 +17,8 @@ from scipy import ndimage as ndi
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from forge3d import find_blender
+from forge3d_mobile import mip_bytes
+from scripts.view_bake import bake, depth_maps, overlap, scores
 
 NAMES = ("front", "right", "back", "left")
 
@@ -25,6 +28,9 @@ class Views:
 
     def __init__(self, path):
         if path.is_dir():
+            missing = [n+".png" for n in NAMES if not (path/(n+".png")).is_file()]
+            if missing:
+                raise ValueError("Missing view files: "+", ".join(missing))
             images = [Image.open(path / (name + ".png")).convert("RGBA") for name in NAMES]
         else:
             image = Image.open(path).convert("RGBA")
@@ -54,6 +60,11 @@ class Views:
         if np.max(np.abs(np.log(aspect[:2]/aspect[2:]))) > .35:
             raise ValueError("Opposite views disagree in aspect ratio. Check view order.")
         self.width, self.depth = (aspect[:2]+aspect[2:])/2
+        self.quality = {}
+        for i in (0,1):
+            ref = np.asarray(Image.fromarray(self.masks[i]).resize((256,256)))
+            other = np.asarray(Image.fromarray(self.masks[i+2][:,::-1]).resize((256,256)))
+            self.quality[NAMES[i]+"_"+NAMES[i+2]] = round(overlap(ref,other),4)
 
     def atlas(self, size):
         canvas = Image.new("RGB", (size,size))
@@ -71,7 +82,9 @@ class Views:
                 mask = mask[:,::-1]
             im = Image.fromarray(mask.astype("uint8")*255)
             sample = np.asarray(im.resize((count,height), Image.Resampling.BILINEAR)) > 100
-            result.append(ndi.distance_transform_edt(sample)-ndi.distance_transform_edt(~sample))
+            # The tight crop can leave a completely filled rectangle. Include its exterior.
+            inside = ndi.distance_transform_edt(np.pad(sample,1))[1:-1,1:-1]
+            result.append(inside-ndi.distance_transform_edt(~sample))
         return (result[0]+result[1])*.5
 
     def field(self, resolution, rounding, character=False):
@@ -143,13 +156,11 @@ def compose(xyz, normals, faces, view, u, v):
     return np.column_stack([xyz,normals,uv]), faces
 
 
-def hull(field, top, bottom):
+def hull(field, bounds):
     from skimage.measure import marching_cubes
     h,w,d = field.shape
-    start, end = round(top*h), round(bottom*h)
-    if end-start < 3:
-        raise ValueError("Part too thin at this resolution")
-    segment = field[start:end].copy()
+    start, left, rear = (s.start for s in bounds)
+    segment = field[bounds].copy()
     labels, n = ndi.label(segment > 0)
     sizes = np.bincount(labels.ravel())
     if not n or sizes[1:].max() < 20:
@@ -164,7 +175,7 @@ def hull(field, top, bottom):
             padded[tuple(sl)] = -np.maximum(.001,np.abs(padded[tuple(sl)]))
     v,f,_,_ = marching_cubes(padded,level=0,allow_degenerate=False)
     row,x,z = v.T-.5
-    verts = np.column_stack([x-w/2,h-start-row,z-d/2])/h
+    verts = np.column_stack([x+left-w/2,h-start-row,z+rear-d/2])/h
     a,b,c = verts[f].transpose(1,0,2)
     if np.sum(np.cross(b-a,c-a)*a) < 0:
         f = f[:,::-1]
@@ -240,7 +251,8 @@ def bands(spec):
     for item in spec.split(","):
         name, end = item.rsplit(":",1)
         end = float(end)
-        if not name.strip() or name in [p[0] for p in parts] or not start < end <= 1:
+        name = name.strip()
+        if not name or name in [p[0] for p in parts] or not start < end <= 1:
             raise ValueError("Use unique part names and increasing fractions from the top")
         parts.append((name,start,end))
         start = end
@@ -249,64 +261,221 @@ def bands(spec):
     return parts
 
 
+def regions(shape, spec=None, layout=None):
+    """Partition one grid. Both sides of a cut share a grid plane and origin."""
+    root = tuple(slice(0, size) for size in shape)
+    boxes = {}
+
+    def add(name, box):
+        name = name.strip()
+        if not name or name in boxes:
+            raise ValueError("Every part needs a unique name")
+        if any(s.stop-s.start < 3 for s in box):
+            raise ValueError(f"{name} is too thin at this resolution. Increase --grid.")
+        boxes[name] = box
+
+    def split(node, box):
+        if isinstance(node, str):
+            add(node, box)
+            return
+        if not isinstance(node, dict) or set(node) != {"axis","at","first","second"}:
+            raise ValueError("Use a part name or a split with axis, at, first and second")
+        if node["axis"] not in ("x","y","z"):
+            raise ValueError("Use x (left to right), y (top to bottom), or z (back to front)")
+        axis = "yxz".index(node["axis"])
+        start, end = box[axis].start, box[axis].stop
+        fraction = node["at"]
+        if not isinstance(fraction, (int,float)) or not 0 < fraction < 1:
+            raise ValueError("Each cut fraction must be between 0 and 1")
+        mid = start + round(fraction*(end-start))
+        for key, section in (("first",slice(start,mid)), ("second",slice(mid,end))):
+            child = list(box)
+            child[axis] = section
+            split(node[key], tuple(child))
+
+    if layout is not None:
+        split(layout, root)
+    else:
+        for name, start, end in bands(spec or "Body:1"):
+            add(name, (slice(round(start*shape[0]),round(end*shape[0])), *root[1:]))
+    return boxes
+
+
+def allocate(counts, limits):
+    # Reserve a minimum before proportional allocation so small fittings survive.
+    weights = np.sqrt(np.asarray(counts, dtype=float))
+    remaining = np.asarray(limits) - 24*len(counts)
+    if remaining.min() < 0:
+        raise ValueError("Allow at least 24 triangles per part or reduce the number of parts")
+    return 24 + np.floor(np.outer(weights/weights.sum(), remaining/2)).astype(int)*2
+
+
+def load_part(path, views, character, height):
+    with np.load(path) as data:
+        v, n, f = data["v"], data["n"], data["f"]
+        # A disconnected sliver can collapse to two opposite triangles sharing
+        # the same vertices. Remove both sides before splitting the UV seams.
+        _, inverse, counts = np.unique(np.sort(f,axis=1),axis=0,return_inverse=True,return_counts=True)
+        valid = counts[inverse.ravel()]==1
+        f = f[valid]
+        if not len(f):
+            raise ValueError(f"All faces collapsed for {path.stem}. Check part boundaries.")
+        if "uv" in data:
+            # Split only UV seams. Two different source vertices can occupy the same point.
+            uv = data["uv"].reshape(-1,3,2)[valid].reshape(-1,2)
+            keys = np.column_stack([f.ravel(), uv])
+            unique, indices = np.unique(keys, axis=0, return_inverse=True)
+            vi = unique[:,0].astype(int)
+            points = np.column_stack([v[vi], n[vi], unique[:,1:]])
+            faces = indices.reshape(-1,3)
+        else:
+            points, faces = views.project(v, n, f, character)
+    a,b,c = (points[:,:3]*height).astype("<f4")[faces].transpose(1,0,2)
+    keep = np.linalg.norm(np.cross(b-a,c-a),axis=1)>0
+    if not keep.any():
+        raise ValueError(f"All triangles collapsed for {path.stem}")
+    used, indices = np.unique(faces[keep],return_inverse=True)
+    if not np.allclose(np.linalg.norm(points[used,3:6],axis=1),1,atol=.001):
+        raise ValueError(f"Invalid normals for {path.stem}. Adjust cuts or increase triangle budgets.")
+    return points[used], indices.reshape(-1,3)
+
+
 def build(args):
     views = Views(args.source)
-    parts = bands(args.parts)
+    layout = json.loads(args.layout.read_text(encoding="utf8")) if args.layout else None
+    if args.layout and layout is None:
+        raise ValueError("Empty layout")
     field = views.field(args.grid,args.rounding,args.character)
-    args.out.mkdir(parents=True,exist_ok=True)
+    boxes = regions(field.shape, args.parts, layout)
+    print("Opposite mask IoU",views.quality)
+    if min(views.quality.values()) < .8:
+        print("Warning: opposing outlines disagree. Check view order, pose and perspective.")
+    if args.check:
+        print("Grid (Y, X, Z)",field.shape)
+        for name,box in boxes.items():
+            if not np.any(field[box]>0):
+                raise ValueError(f"No shared volume in {name}")
+            print(name, field[box].shape)
+        return
+    if args.split and len(boxes) == 1:
+        print("Only one part. Standalone files will contain the entire model.")
+    if args.out is None:
+        raise ValueError("Specify --out for a build")
+    if args.out.exists() and not args.out.is_dir():
+        raise ValueError("Expected a directory for --out")
+    blender = find_blender(args.blender)
+    fusion = args.projection == "fused"
     levels = []
     with tempfile.TemporaryDirectory() as work:
         tmp = Path(work)
-        raw = [hull(field,start,end) for _,start,end in parts]
-        weights = np.sqrt([len(f) for v,f in raw])
-        budgets = np.floor(np.outer(weights/weights.sum(),np.array(args.budgets)/2)).astype(int)*2
-        if budgets.min() < 24:
-            raise ValueError("Increase triangle budget or reduce part count")
+        staged = tmp/"output"
+        staged.mkdir()
+        raw = []
+        for name, region in boxes.items():
+            try:
+                raw.append(hull(field,region))
+            except ValueError as exc:
+                raise ValueError(f"{name}: {exc}") from exc
+        del field
+        budgets = allocate([len(f) for v,f in raw], args.budgets)
         for i, ((v,f),targets) in enumerate(zip(raw,budgets)):
             np.savez(tmp/f"input{i}.npz",v=v,f=f,targets=targets)
-        subprocess.run([find_blender(args.blender),"-b","--factory-startup","--python-exit-code","1",
-                        "-P",str(Path(__file__).with_name("views_blender.py")),"--",work],check=True)
+        del raw
+        subprocess.run([blender,"-b","--factory-startup","--python-exit-code","1",
+                        "-P",str(Path(__file__).with_name("views_blender.py")),"--",
+                        str(args.size if fusion else 0),work],check=True)
         for level in range(3):
-            models = {}
-            for i,(name,_,_) in enumerate(parts):
-                with np.load(tmp/f"input{i}-{level}.npz") as data:
-                    points,faces = views.project(data["v"],data["n"],data["f"],args.character)
-                points[:,:3] *= args.height
-                # Distinct double precision corners can coincide after GLB float32 packing.
-                a,b,c = points[:,:3].astype("<f4")[faces].transpose(1,0,2)
-                keep = np.linalg.norm(np.cross(b-a,c-a),axis=1)>0
-                if not keep.any():
-                    raise ValueError(f"Part {name} collapsed at LOD{level}")
-                used, indices = np.unique(faces[keep],return_inverse=True)
-                models[name] = (points[used],indices.reshape(-1,3))
-            atlas = views.atlas(args.size>>level)
+            models = {name:load_part(tmp/f"input{i}-{level}.npz",views,args.character,args.height)
+                      for i,name in enumerate(boxes)}
+            size = max(128, args.size >> level)
+            depths = depth_maps(models, views)
+            fit = scores(depths, views)
+            print(f"LOD{level} silhouette IoU",fit)
+            if min(fit.values()) < args.min_iou:
+                raise ValueError(f"LOD{level} silhouette below --min-iou. Previous export kept.")
+            if fusion:
+                atlas, coverage = bake(models,views,depths,size,args.character)
+            else:
+                atlas, coverage = views.atlas(size), None
             surface = material(atlas) if args.metal else None
-            levels.append(export(args.out/f"lod{level}.glb",models,atlas,surface))
+            for points,faces in models.values():
+                points[:,:3] *= args.height
+            record = export(staged/f"lod{level}.glb",models,atlas,surface)
+            maps = [size, size//2] if args.metal else [size]
+            record.update(silhouetteIoU=fit, atlasCoverage=coverage,
+                          triangleLimit=args.budgets[level],
+                          estimatedAstc6x6Bytes=sum(mip_bytes(s,s,6) for s in maps),
+                          geometryBytes=record["vertices"]*32+record["triangles"]*6)
+            levels.append(record)
             if args.split:
                 for i,(name,mesh) in enumerate(models.items()):
                     slug = re.sub(r"[^A-Za-z0-9_-]+","-",name)[:64]
-                    export(args.out/f"{i+1:02}-{slug}-lod{level}.glb",{name:mesh},atlas,surface)
-    summary = dict(method="Four-view silhouette loft",levels=levels)
-    (args.out/"model.json").write_text(json.dumps(summary,indent=2)+"\n",encoding="utf8")
+                    export(staged/f"{i+1:02}-{slug}-lod{level}.glb",{name:mesh},atlas,surface)
+        summary = dict(method="Four-view silhouette loft",projection=args.projection,
+                       profile=args.profile, device=args.device, height=args.height, oppositeIoU=views.quality,
+                       levels=levels)
+        (staged/"model.json").write_text(json.dumps(summary,indent=2)+"\n",encoding="utf8")
+        if args.preview:
+            from scripts.view_preview import write_preview
+            write_preview(staged,views,summary)
+        # All levels must pass before replacing any existing assets.
+        args.out.mkdir(parents=True,exist_ok=True)
+        for path in staged.iterdir():
+            shutil.copyfile(path,args.out/path.name)
     print(args.out,[l["triangles"] for l in levels])
 
 
-if __name__=="__main__":
+def main(argv=None):
+    config = json.loads((ROOT/"config/budgets.json").read_text(encoding="utf8"))
+    profiles = config["profiles"]
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source",type=Path,help="2x2 sheet or folder with front/right/back/left.png")
-    parser.add_argument("--out",type=Path,required=True)
-    parser.add_argument("--height",type=float,default=1.,help="Height in meters")
+    parser.add_argument("--out",type=Path)
+    parser.add_argument("--check",action="store_true",help="Check masks and part layout without Blender")
+    parser.add_argument("--profile",choices=sorted(profiles),help="Use repository triangle and texture targets")
+    parser.add_argument("--device",choices=("default","low"),default="default")
+    parser.add_argument("--height",type=float,help="Height in meters")
     parser.add_argument("--grid",type=int,default=192)
     parser.add_argument("--rounding",type=float,default=.8)
-    parser.add_argument("--size",type=int,choices=(512,1024,2048),default=1024)
-    parser.add_argument("--parts",default="Body:1",help="Names and end fractions, e.g. Lid:0.25,Body:1")
-    parser.add_argument("--budgets",type=int,nargs=3,default=[3200,1600,800])
+    parser.add_argument("--size",type=int,choices=(512,1024,2048))
+    cuts = parser.add_mutually_exclusive_group()
+    cuts.add_argument("--parts",help="Names and end fractions from the top, e.g. Lid:0.25,Body:1")
+    cuts.add_argument("--layout",type=Path,help="JSON tree of cuts across X, Y or Z")
+    parser.add_argument("--budgets",type=int,nargs=3)
+    parser.add_argument("--min-iou",type=float,default=0,help="Reject any silhouette score below this value")
+    parser.add_argument("--projection",choices=("direct","fused"),help="Use direct UVs or bake visible views")
     parser.add_argument("--character",action="store_true",help="Apply A-pose arm and torso occlusion rules")
     parser.add_argument("--metal",action="store_true",help="Estimate a mask for gold and silver artwork")
     parser.add_argument("--split",action="store_true",help="Also save standalone GLBs for each part")
+    parser.add_argument("--preview",action="store_true",help="Create a standalone interactive preview.html")
     parser.add_argument("--blender",default="")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+    profile = profiles.get(args.profile,{})
+    if args.device == "low":
+        target = config["devices"]["low"][args.profile or "prop"]
+        if args.budgets is None:
+            args.budgets = [target["tris"] >> i for i in range(3)]
+        args.size = args.size or target["tex_size"]
+    if args.height is None:
+        args.height = profile.get("default_height_m") or 1.
+    if args.budgets is None:
+        args.budgets = [profile.get(f"lod{i}_max_tris",n) for i,n in enumerate((3200,1600,800))]
+    args.size = args.size or profile.get("texture_size",1024)
+    args.projection = args.projection or "fused"
     a,b,c = args.budgets
-    if not (32<=c<b<a<=16000 and 0<args.height<=100 and 64<=args.grid<=320 and 0<=args.rounding<=1.8):
-        parser.error("Check descending budgets (32..16000), height (0..100), grid (64..320), rounding (0..1.8)")
-    build(args)
+    if not (32<=c<b<a<=16000 and 0<args.height<=100 and 64<=args.grid<=320
+            and 0<=args.rounding<=1.8 and 0<=args.min_iou<=1):
+        parser.error("Check descending budgets (32..16000), height (0..100), grid (64..320), rounding (0..1.8) and IoU (0..1)")
+    try:
+        build(args)
+    except ModuleNotFoundError as exc:
+        if exc.name != "skimage":
+            raise
+        parser.error("Install the optional dependency with python -m pip install scikit-image")
+    except (OSError,ValueError,RuntimeError,subprocess.CalledProcessError) as exc:
+        parser.error(str(exc))
+    return 0
+
+
+if __name__=="__main__":
+    raise SystemExit(main())

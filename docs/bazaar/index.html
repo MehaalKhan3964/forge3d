@@ -6,14 +6,14 @@
 <meta name="theme-color" content="#142327">
 <title>Old Bazaar · Image to 3D · Forge3D</title>
 <meta name="description" content="Compare four modular game assets reconstructed from turnaround sheets with their source artwork. Inspect the geometry and download the mobile GLBs.">
-<link rel="stylesheet" href="bazaar.css?v=4">
-<script src="parts.js" defer></script>
-<script src="bazaar.js" defer></script>
+<link rel="stylesheet" href="bazaar.css?v=5">
+<script src="parts.js?v=5" defer></script>
+<script src="bazaar.js?v=5" defer></script>
 </head>
 <body>
 <header>
 <a class="brand" href="https://github.com/MehaalKhan3964/forge3d"><svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true"><path fill="currentColor" d="M2 8 16 0l14 8-14 8zM2 11l12 7v14L2 25z"/><path fill="#f0ae56" d="m18 18 12-7v7l-12 7zM18 28l6-3.5v4L18 32z"/></svg>Forge3D</a>
-<nav><a aria-current="page" href="./">Image to 3D</a><a href="../">Material studio</a><a class="repo" href="https://github.com/MehaalKhan3964/forge3d">GitHub ↗</a></nav>
+<nav><a aria-current="page" href="./">Image to 3D</a><a href="../">Material studio</a><a class="repo" href="https://github.com/MehaalKhan3964/forge3d/blob/main/examples/STUDIO_GUI.md">Blender guide ↗</a></nav>
 </header>
 <main>
 <div class="intro">
@@ -39,6 +39,7 @@
   <canvas id="model" tabindex="0" aria-label="3D model. Drag or use arrow keys to orbit. Use plus and minus to zoom."></canvas>
   <div id="loading" role="status">Loading mesh…</div>
   <div class="toolbar"><span>Drag to orbit · Scroll to zoom</span>
+   <button id="explode" aria-pressed="false" title="Separate parts for inspection only">Explode</button>
    <button id="spin" aria-pressed="false">Auto rotate</button>
    <button id="reset">Reset</button>
   </div>

@@ -53,22 +53,28 @@ function readGLB(data){
     const t=doc.bufferViews[img.bufferView];
     return new Blob([new Uint8Array(data,start+t.byteOffset,t.byteLength)],{type:img.mimeType});
   });
-  function geometry(index){
+  function geometry(index,explode=false){
     const list=index<0?parts:[parts[index]];
     const min=[0,1,2].map(i=>Math.min(...list.map(p=>p.min[i])));
     const max=[0,1,2].map(i=>Math.max(...list.map(p=>p.max[i])));
-    const scale=Math.max(...min.map((v,i)=>max[i]-v));
+    const offsets=list.map(p=>min.map((v,i)=>explode?(p.min[i]+p.max[i]-v-max[i])*.36:0));
+    const lo=min.map((_,i)=>Math.min(...list.map((p,j)=>p.min[i]+offsets[j][i])));
+    const hi=max.map((_,i)=>Math.max(...list.map((p,j)=>p.max[i]+offsets[j][i])));
+    const scale=Math.max(...lo.map((v,i)=>hi[i]-v));
     const count=list.reduce((n,p)=>n+p.pos.length/3,0);
     if(count>65535)throw Error("Gallery vertex budget exceeded");
     const pos=new Float32Array(3*count),normals=new Float32Array(3*count),uv=new Float32Array(2*count);
     const indices=new Uint16Array(list.reduce((n,p)=>n+p.indices.length,0));
     let vertex=0,offset=0;
-    for(const p of list){
-      pos.set(p.pos,vertex*3);normals.set(p.normals,vertex*3);uv.set(p.uv,vertex*2);
+    for(const [j,p] of list.entries()){
+      for(let k=0;k<p.pos.length;k++){
+        const axis=k%3;
+        pos[vertex*3+k]=(p.pos[k]+offsets[j][axis]-(hi[axis]+lo[axis])/2)/scale;
+      }
+      normals.set(p.normals,vertex*3);uv.set(p.uv,vertex*2);
       for(const i of p.indices)indices[offset++]=vertex+i;
       vertex+=p.pos.length/3;
     }
-    for(let i=0;i<pos.length;i++)pos[i]=(pos[i]-(max[i%3]+min[i%3])/2)/scale;
     return {pos,normals,uv,indices};
   }
   return {parts,maps,geometry};

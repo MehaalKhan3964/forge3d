@@ -1,74 +1,112 @@
 {
   "method": "Four-view silhouette loft",
+  "projection": "fused",
+  "profile": "npc",
+  "device": "default",
+  "height": 1.65,
+  "oppositeIoU": {
+    "front_back": 0.9384,
+    "right_left": 0.9616
+  },
   "levels": [
     {
       "parts": [
         {
           "name": "Head",
-          "vertices": 645,
-          "triangles": 1054
+          "vertices": 874,
+          "triangles": 1052
         },
         {
           "name": "Torso",
-          "vertices": 879,
-          "triangles": 1444
+          "vertices": 1322,
+          "triangles": 1434
         },
         {
           "name": "Legs",
-          "vertices": 696,
-          "triangles": 998
+          "vertices": 907,
+          "triangles": 1012
         }
       ],
-      "vertices": 2220,
-      "triangles": 3496,
+      "vertices": 3103,
+      "triangles": 3498,
       "size": 1024,
-      "bytes": 1232756
+      "bytes": 1029952,
+      "silhouetteIoU": {
+        "front": 0.9516,
+        "right": 0.9655,
+        "back": 0.9569,
+        "left": 0.9631
+      },
+      "atlasCoverage": 0.4641,
+      "triangleLimit": 3500,
+      "estimatedAstc6x6Bytes": 626288,
+      "geometryBytes": 120284
     },
     {
       "parts": [
         {
           "name": "Head",
-          "vertices": 355,
+          "vertices": 509,
           "triangles": 542
         },
         {
           "name": "Torso",
-          "vertices": 487,
-          "triangles": 742
+          "vertices": 764,
+          "triangles": 734
         },
         {
           "name": "Legs",
-          "vertices": 386,
-          "triangles": 512
+          "vertices": 546,
+          "triangles": 522
         }
       ],
-      "vertices": 1228,
-      "triangles": 1796,
+      "vertices": 1819,
+      "triangles": 1798,
       "size": 512,
-      "bytes": 414824
+      "bytes": 359804,
+      "silhouetteIoU": {
+        "front": 0.9518,
+        "right": 0.9655,
+        "back": 0.9578,
+        "left": 0.9626
+      },
+      "atlasCoverage": 0.4307,
+      "triangleLimit": 1800,
+      "estimatedAstc6x6Bytes": 158432,
+      "geometryBytes": 68996
     },
     {
       "parts": [
         {
           "name": "Head",
-          "vertices": 176,
-          "triangles": 240
+          "vertices": 270,
+          "triangles": 242
         },
         {
           "name": "Torso",
-          "vertices": 240,
-          "triangles": 330
+          "vertices": 402,
+          "triangles": 322
         },
         {
           "name": "Legs",
-          "vertices": 211,
-          "triangles": 228
+          "vertices": 295,
+          "triangles": 234
         }
       ],
-      "vertices": 627,
+      "vertices": 967,
       "triangles": 798,
       "size": 256,
-      "bytes": 137084
+      "bytes": 118344,
+      "silhouetteIoU": {
+        "front": 0.9461,
+        "right": 0.958,
+        "back": 0.9524,
+        "left": 0.9566
+      },
+      "atlasCoverage": 0.3454,
+      "triangleLimit": 800,
+      "estimatedAstc6x6Bytes": 40096,
+      "geometryBytes": 35732
     }
   ]
 }

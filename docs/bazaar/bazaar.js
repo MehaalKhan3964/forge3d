@@ -14,6 +14,14 @@ const catalog = [
    icon:"M8 10Q6 2 13 2Q21 2 19 10M8 10h11q6 6 0 11H8q-4-3-3-7L2 9l4 1 2 2M12 7h3",
    note:"Four views fit a turned body and curved handle. Rotate from the lotus on the front to the paisley on the back. The lid and spout lift out as separate parts."}
 ];
+catalog.push({...catalog[0],id:"mobile",name:"Vendor · Mobile",source:"vendor",
+  note:"Six pieces share a 512 px atlas at LOD0. Inspect the arm and leg cuts with Explode. Static mesh, no skeleton."});
+const local=$("local-build")?JSON.parse($("local-build").textContent):null;
+if(local){
+  catalog.splice(0,catalog.length,{id:"asset",name:"My assembly",angle:-.28,pitch:.08});
+  document.querySelector(".collection").textContent="Local preview";
+  $("assets").remove();
+}
 const canvas=$("model"), gl=canvas.getContext("webgl2",{antialias:true,alpha:true});
 let selected=0,lod=0,mode=0,yaw=0,pitch=0,zoom=1,drag=null,serial=0,frame=0,previous=0,renderer;
 const number=n=>n.toLocaleString("en-US");
@@ -148,22 +156,29 @@ function release(){
   if(objectURL)URL.revokeObjectURL(objectURL);
   objectURL=null;
   $("part").onchange=null;
+  $("explode").onclick=null;
 }
 async function select(index,level){
   const token=++serial,asset=catalog[index],id=asset.id;
   const switching=index!==selected||token===1;
   const current=switching?"":$("part").value;
-  if(switching){selected=index;reset()}
+  if(switching){selected=index;reset();$("explode").setAttribute("aria-pressed","false")}
   release();
   $("part").disabled=true;
-  lod=level;pressed("assets",selected);pressed("lod",lod);
-  if(location.hash!=="#"+id)history.replaceState(null,"","#"+id);
+  lod=level;if(!local)pressed("assets",id==="mobile"?0:selected);pressed("lod",lod);
+  if(!local&&location.hash!=="#"+id)history.replaceState(null,"","#"+id);
   $("name").textContent=asset.name;
-  $("source").src=$("png").href=id+"/views.png";
+  $("source").src=$("png").href=local?local.sheet:(asset.source||id)+"/views.png";
   $("png").download=id+"-views.png";
   $("source").alt="Front, right, back and left views of the "+asset.name.toLowerCase();
-  $("notes").textContent=asset.note;
-  const path=id+"/lod"+lod+".glb";
+  $("notes").textContent=local?local.notes[lod]:asset.note;
+  if(id==="vendor"||id==="mobile"){
+    const variant=document.createElement("a");
+    variant.href=id==="mobile"?"#vendor":"#mobile";
+    variant.textContent=id==="mobile"?"Compare the original (3 parts)":"Try the mobile version (6 parts)";
+    $("notes").append(" ",variant);
+  }
+  const path=local?local.files[lod]:id+"/lod"+lod+".glb";
   $("download").href=path;$("download").download=id+"-lod"+lod+".glb";
   $("download").textContent="GLB · LOD"+lod+" ↓";
   $("loading").hidden=false;$("loading").textContent="Loading mesh…";
@@ -186,7 +201,10 @@ async function select(index,level){
     picker.disabled=false;
     function show(){
       const i=picker.selectedIndex-1;
-      const geo=mesh.geometry(i);
+      const separate=$("explode");
+      separate.disabled=i>=0||mesh.parts.length<2;
+      if(separate.disabled)separate.setAttribute("aria-pressed","false");
+      const geo=mesh.geometry(i,separate.getAttribute("aria-pressed")==="true");
       const file=i<0?null:isolate(data,i);
       if(objectURL)URL.revokeObjectURL(objectURL);
       objectURL=file?URL.createObjectURL(file):null;
@@ -200,6 +218,11 @@ async function select(index,level){
       renderer.upload(geo,images);draw();
       canvas.style.visibility="visible";$("loading").hidden=true;
     }
+    $("explode").onclick=()=>{
+      const button=$("explode");
+      button.setAttribute("aria-pressed",String(button.getAttribute("aria-pressed")!=="true"));
+      show();
+    };
     picker.onchange=()=>{zoom=1;show()};
     show();
   }catch(error){
@@ -210,7 +233,8 @@ async function select(index,level){
 document.querySelectorAll("#art button").forEach((button,i)=>{
   button.onclick=()=>{spin(false);yaw=-i*Math.PI/2;pitch=0;zoom=1;draw()};
 });
-catalog.forEach((asset,i)=>{
+if(!local)catalog.forEach((asset,i)=>{
+  if(asset.source)return;
   const button=document.createElement("button");
   button.innerHTML='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="'+asset.icon+'"/></svg>'+asset.category;
   button.onclick=()=>select(i,lod);$("assets").append(button);
