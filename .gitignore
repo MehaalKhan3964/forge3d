@@ -35,3 +35,4 @@ Thumbs.db
 !docs/examples/*.gif
 !docs/examples/*.json
 !docs/studio/*.glb
+!docs/bazaar/*/lod[012].glb

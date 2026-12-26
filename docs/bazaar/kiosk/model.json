@@ -1,0 +1,134 @@
+{
+  "method": "Four-view template fit",
+  "levels": [
+    {
+      "parts": [
+        {
+          "name": "Walls",
+          "vertices": 144,
+          "triangles": 72
+        },
+        {
+          "name": "Roof",
+          "vertices": 144,
+          "triangles": 72
+        },
+        {
+          "name": "Trim",
+          "vertices": 696,
+          "triangles": 348
+        },
+        {
+          "name": "Counter",
+          "vertices": 144,
+          "triangles": 72
+        },
+        {
+          "name": "Awning",
+          "vertices": 669,
+          "triangles": 912
+        },
+        {
+          "name": "Cups",
+          "vertices": 445,
+          "triangles": 360
+        },
+        {
+          "name": "Stove",
+          "vertices": 527,
+          "triangles": 564
+        }
+      ],
+      "vertices": 2769,
+      "triangles": 2400,
+      "size": 1024,
+      "bytes": 1773712
+    },
+    {
+      "parts": [
+        {
+          "name": "Walls",
+          "vertices": 144,
+          "triangles": 72
+        },
+        {
+          "name": "Roof",
+          "vertices": 144,
+          "triangles": 72
+        },
+        {
+          "name": "Trim",
+          "vertices": 696,
+          "triangles": 348
+        },
+        {
+          "name": "Counter",
+          "vertices": 144,
+          "triangles": 72
+        },
+        {
+          "name": "Awning",
+          "vertices": 336,
+          "triangles": 366
+        },
+        {
+          "name": "Cups",
+          "vertices": 305,
+          "triangles": 240
+        },
+        {
+          "name": "Stove",
+          "vertices": 391,
+          "triangles": 420
+        }
+      ],
+      "vertices": 2160,
+      "triangles": 1590,
+      "size": 512,
+      "bytes": 539424
+    },
+    {
+      "parts": [
+        {
+          "name": "Walls",
+          "vertices": 144,
+          "triangles": 72
+        },
+        {
+          "name": "Roof",
+          "vertices": 144,
+          "triangles": 72
+        },
+        {
+          "name": "Trim",
+          "vertices": 264,
+          "triangles": 132
+        },
+        {
+          "name": "Counter",
+          "vertices": 144,
+          "triangles": 72
+        },
+        {
+          "name": "Awning",
+          "vertices": 28,
+          "triangles": 16
+        },
+        {
+          "name": "Cups",
+          "vertices": 200,
+          "triangles": 150
+        },
+        {
+          "name": "Stove",
+          "vertices": 128,
+          "triangles": 120
+        }
+      ],
+      "vertices": 1052,
+      "triangles": 634,
+      "size": 256,
+      "bytes": 166236
+    }
+  ]
+}

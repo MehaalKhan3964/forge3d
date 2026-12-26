@@ -1,0 +1,74 @@
+{
+  "method": "Four-view silhouette loft",
+  "levels": [
+    {
+      "parts": [
+        {
+          "name": "Head",
+          "vertices": 645,
+          "triangles": 1054
+        },
+        {
+          "name": "Torso",
+          "vertices": 879,
+          "triangles": 1444
+        },
+        {
+          "name": "Legs",
+          "vertices": 696,
+          "triangles": 998
+        }
+      ],
+      "vertices": 2220,
+      "triangles": 3496,
+      "size": 1024,
+      "bytes": 1232756
+    },
+    {
+      "parts": [
+        {
+          "name": "Head",
+          "vertices": 355,
+          "triangles": 542
+        },
+        {
+          "name": "Torso",
+          "vertices": 487,
+          "triangles": 742
+        },
+        {
+          "name": "Legs",
+          "vertices": 386,
+          "triangles": 512
+        }
+      ],
+      "vertices": 1228,
+      "triangles": 1796,
+      "size": 512,
+      "bytes": 414824
+    },
+    {
+      "parts": [
+        {
+          "name": "Head",
+          "vertices": 176,
+          "triangles": 240
+        },
+        {
+          "name": "Torso",
+          "vertices": 240,
+          "triangles": 330
+        },
+        {
+          "name": "Legs",
+          "vertices": 211,
+          "triangles": 228
+        }
+      ],
+      "vertices": 627,
+      "triangles": 798,
+      "size": 256,
+      "bytes": 137084
+    }
+  ]
+}

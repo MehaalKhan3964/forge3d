@@ -1,0 +1,89 @@
+{
+  "method": "Four-view silhouette loft",
+  "levels": [
+    {
+      "parts": [
+        {
+          "name": "Blade",
+          "vertices": 520,
+          "triangles": 662
+        },
+        {
+          "name": "Guard",
+          "vertices": 412,
+          "triangles": 546
+        },
+        {
+          "name": "Grip",
+          "vertices": 260,
+          "triangles": 362
+        },
+        {
+          "name": "Pommel",
+          "vertices": 292,
+          "triangles": 418
+        }
+      ],
+      "vertices": 1484,
+      "triangles": 1988,
+      "size": 1024,
+      "bytes": 901100
+    },
+    {
+      "parts": [
+        {
+          "name": "Blade",
+          "vertices": 291,
+          "triangles": 330
+        },
+        {
+          "name": "Guard",
+          "vertices": 238,
+          "triangles": 272
+        },
+        {
+          "name": "Grip",
+          "vertices": 145,
+          "triangles": 178
+        },
+        {
+          "name": "Pommel",
+          "vertices": 159,
+          "triangles": 208
+        }
+      ],
+      "vertices": 833,
+      "triangles": 988,
+      "size": 512,
+      "bytes": 322868
+    },
+    {
+      "parts": [
+        {
+          "name": "Blade",
+          "vertices": 150,
+          "triangles": 148
+        },
+        {
+          "name": "Guard",
+          "vertices": 119,
+          "triangles": 122
+        },
+        {
+          "name": "Grip",
+          "vertices": 86,
+          "triangles": 78
+        },
+        {
+          "name": "Pommel",
+          "vertices": 89,
+          "triangles": 94
+        }
+      ],
+      "vertices": 444,
+      "triangles": 442,
+      "size": 256,
+      "bytes": 113344
+    }
+  ]
+}

@@ -16,6 +16,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+multiview = ["scikit-image>=0.21"]
 segment = ["onnxruntime>=1.17"]
 
 [project.scripts]

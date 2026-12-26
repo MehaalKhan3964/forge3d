@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#142327">
+<title>Old Bazaar · Image to 3D · Forge3D</title>
+<meta name="description" content="Compare four modular game assets reconstructed from turnaround sheets with their source artwork. Inspect the geometry and download the mobile GLBs.">
+<link rel="stylesheet" href="bazaar.css?v=4">
+<script src="parts.js" defer></script>
+<script src="bazaar.js" defer></script>
+</head>
+<body>
+<header>
+<a class="brand" href="https://github.com/MehaalKhan3964/forge3d"><svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true"><path fill="currentColor" d="M2 8 16 0l14 8-14 8zM2 11l12 7v14L2 25z"/><path fill="#f0ae56" d="m18 18 12-7v7l-12 7zM18 28l6-3.5v4L18 32z"/></svg>Forge3D</a>
+<nav><a aria-current="page" href="./">Image to 3D</a><a href="../">Material studio</a><a class="repo" href="https://github.com/MehaalKhan3964/forge3d">GitHub ↗</a></nav>
+</header>
+<main>
+<div class="intro">
+ <div class="collection"><span class="ornament" aria-hidden="true">✦</span> Old Bazaar</div>
+ <div class="assets" id="assets" role="group" aria-label="Choose an asset"></div>
+</div>
+<div class="stage">
+ <section class="source">
+  <div class="label"><span class="tag">01</span> Four input views</div>
+  <div id="art" role="group" aria-label="Match camera to reference">
+   <img id="source" alt="">
+   <button aria-label="Front view" title="Front view"></button><button aria-label="Right view" title="Right view"></button>
+   <button aria-label="Back view" title="Back view"></button><button aria-label="Left view" title="Left view"></button>
+  </div>
+  <div class="caption"><h1 id="name">Chai vendor</h1><a id="png" download>PNG ↓</a></div>
+ </section>
+ <section class="render">
+  <div class="label"><span class="tag">02</span> 3D assembly</div>
+  <div class="modes" id="modes" role="group" aria-label="Shading">
+   <button aria-pressed="true">Color</button><button aria-pressed="false">Clay</button><button aria-pressed="false">Wire</button>
+  </div>
+  <div class="shadow" id="shadow"></div>
+  <canvas id="model" tabindex="0" aria-label="3D model. Drag or use arrow keys to orbit. Use plus and minus to zoom."></canvas>
+  <div id="loading" role="status">Loading mesh…</div>
+  <div class="toolbar"><span>Drag to orbit · Scroll to zoom</span>
+   <button id="spin" aria-pressed="false">Auto rotate</button>
+   <button id="reset">Reset</button>
+  </div>
+ </section>
+</div>
+<div class="controls">
+ <div class="lods"><div class="eyebrow">Level of detail</div>
+  <div id="lod" role="group" aria-label="Level of detail"><button aria-pressed="true">LOD0</button><button aria-pressed="false">LOD1</button><button aria-pressed="false">LOD2</button></div>
+ </div>
+ <label class="picker"><span class="eyebrow">Part</span><select id="part" aria-label="Isolate or download a part"></select></label>
+ <dl aria-live="polite"><div><dt>Triangles</dt><dd id="tris">–</dd></div><div><dt>Vertices</dt><dd id="verts">–</dd></div><div><dt>Maps</dt><dd id="texture">–</dd></div><div><dt>GLB size</dt><dd id="bytes">–</dd></div></dl>
+ <a class="download" id="download" download>Download GLB ↓</a>
+</div>
+<footer>
+ <p id="notes"></p>
+ <p>Choose a reference to match the camera. Select a part to inspect or download it. Each part keeps its position in the assembly. <a href="https://github.com/MehaalKhan3964/forge3d/blob/main/examples/BAZAAR.md">Convert your own views ↗</a></p>
+</footer>
+</main>
+</body>
+</html>

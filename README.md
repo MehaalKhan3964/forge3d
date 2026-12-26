@@ -2,7 +2,24 @@
 
 Blender tools for building mobile game assets from meshes and images. Set a triangle budget, bake the surface detail, and export FBX or GLB with up to four levels of detail.
 
-[**Open the 3D viewer**](https://mehaalkhan3964.github.io/forge3d/) &nbsp; · &nbsp; [Low-end demo](https://mehaalkhan3964.github.io/forge3d/#low) &nbsp; · &nbsp; [Quick start](#quick-start) &nbsp; · &nbsp; [Unity importer](unity_package/)
+[**Multi-view gallery**](https://mehaalkhan3964.github.io/forge3d/bazaar/) &nbsp; · &nbsp; [Material studio](https://mehaalkhan3964.github.io/forge3d/) &nbsp; · &nbsp; [Low-end demo](https://mehaalkhan3964.github.io/forge3d/#low) &nbsp; · &nbsp; [Quick start](#quick-start) &nbsp; · &nbsp; [Unity importer](unity_package/)
+
+## Old Bazaar
+
+[![Four exported 3D models. A chai vendor, a sun talwar, a two-storey chai shop and a lotus kettle.](docs/media/bazaar.png)](https://mehaalkhan3964.github.io/forge3d/bazaar/)
+
+Pick a drawing to match its camera angle. Use **Part** to isolate and download the vendor’s head, the blade, the shop awning or the kettle lid. Each GLB keeps the part in its assembled position.
+
+| Asset | Parts | LOD0 triangles | LOD1 | LOD2 |
+|:--|--:|--:|--:|--:|
+| [Chai vendor](https://mehaalkhan3964.github.io/forge3d/bazaar/#vendor) | 3 | 3,496 | 1,796 | 798 |
+| [Sun talwar](https://mehaalkhan3964.github.io/forge3d/bazaar/#talwar) | 4 | 1,988 | 988 | 442 |
+| [Chai shop](https://mehaalkhan3964.github.io/forge3d/bazaar/#kiosk) | 7 | 2,400 | 1,590 | 634 |
+| [Lotus kettle](https://mehaalkhan3964.github.io/forge3d/bazaar/#kettle) | 4 | 3,900 | 1,850 | 676 |
+
+[Convert your own four views](examples/BAZAAR.md) locally with Blender and Python. The vendor and sword use silhouettes. The shop and kettle use custom templates fitted to their drawings. These are static models with three levels of detail. Mobile performance still needs device testing.
+
+## Material studio
 
 [![Three renders of the same vessel with gold inlay, aged brass and colors projected from the input image. Open the interactive viewer.](docs/media/forge3d.png)](https://mehaalkhan3964.github.io/forge3d/)
 

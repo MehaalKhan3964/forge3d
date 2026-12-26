@@ -1,0 +1,89 @@
+{
+  "method": "Four-view template fit",
+  "levels": [
+    {
+      "parts": [
+        {
+          "name": "Body",
+          "vertices": 1314,
+          "triangles": 1728
+        },
+        {
+          "name": "Lid",
+          "vertices": 744,
+          "triangles": 816
+        },
+        {
+          "name": "Handle",
+          "vertices": 1090,
+          "triangles": 1104
+        },
+        {
+          "name": "Spout",
+          "vertices": 222,
+          "triangles": 252
+        }
+      ],
+      "vertices": 3370,
+      "triangles": 3900,
+      "size": 1024,
+      "bytes": 1894716
+    },
+    {
+      "parts": [
+        {
+          "name": "Body",
+          "vertices": 723,
+          "triangles": 832
+        },
+        {
+          "name": "Lid",
+          "vertices": 456,
+          "triangles": 460
+        },
+        {
+          "name": "Handle",
+          "vertices": 572,
+          "triangles": 432
+        },
+        {
+          "name": "Spout",
+          "vertices": 146,
+          "triangles": 126
+        }
+      ],
+      "vertices": 1897,
+      "triangles": 1850,
+      "size": 512,
+      "bytes": 589196
+    },
+    {
+      "parts": [
+        {
+          "name": "Body",
+          "vertices": 292,
+          "triangles": 256
+        },
+        {
+          "name": "Lid",
+          "vertices": 197,
+          "triangles": 144
+        },
+        {
+          "name": "Handle",
+          "vertices": 252,
+          "triangles": 192
+        },
+        {
+          "name": "Spout",
+          "vertices": 102,
+          "triangles": 84
+        }
+      ],
+      "vertices": 843,
+      "triangles": 676,
+      "size": 256,
+      "bytes": 184120
+    }
+  ]
+}
